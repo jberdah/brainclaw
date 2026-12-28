@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { journalDir, readJournalRecords, journalHeadSeq, type JournalRecord } from './journal.js';
+import { journalDir, readJournalRecords, journalHeadSeq, resolveCheckpointRead, type JournalRecord } from './journal.js';
 import { applyRecordsToLive, projectLiveToState, type MaterializedEntity } from './materialize.js';
 import { loadConfig } from '../config.js';
 import { writeFileAtomic } from '../io.js';
@@ -60,6 +60,11 @@ export interface CheckpointManifest {
   entity_count: number;
   capability_vector: CheckpointCapabilityVector;
   created_at: string;
+  /**
+   * Set on every checkpoint built since retention exists. Older ones lack it and
+   * are never deleted: they are data a user's store already holds.
+   */
+  prunable?: true;
 }
 
 function checkpointsDir(cwd?: string): string {
@@ -147,6 +152,7 @@ export function createCheckpoint(cwd?: string, capabilities: CheckpointCapabilit
     entity_count: entities.length,
     capability_vector: capabilities,
     created_at: nowISO(),
+    prunable: true,
   };
 
   const dir = checkpointsDir(cwd);
@@ -162,6 +168,27 @@ export function createCheckpoint(cwd?: string, capabilities: CheckpointCapabilit
  *  checkpointRead's gap-replay stays cheap, without checkpointing every persist. */
 export const DEFAULT_CHECKPOINT_INTERVAL = 500;
 
+/** The newest checkpoint plus one predecessor (docs/concepts/event-log-store.md §2.4). */
+const CHECKPOINTS_TO_KEEP = 2;
+
+/**
+ * Drop the prunable checkpoints beyond CHECKPOINTS_TO_KEEP. `newest` must verify
+ * first, so the only valid checkpoint can never be the one removed. The snapshot
+ * goes before its manifest: an interrupted pass leaves a manifest the next pass
+ * still sees, not an orphan snapshot nobody looks at.
+ */
+function pruneOldCheckpoints(newest: CheckpointManifest, cwd?: string): void {
+  try {
+    const snapshotRaw = fs.readFileSync(snapshotPath(cwd, newest.head_seq), 'utf-8');
+    if (!verifyCheckpoint(newest, snapshotRaw, cwd).valid) return;
+    const older = [...checkpointManifests(cwd)].filter(m => m.prunable && m.head_seq < newest.head_seq);
+    for (const { head_seq } of older.slice(CHECKPOINTS_TO_KEEP - 1)) {
+      fs.rmSync(snapshotPath(cwd, head_seq), { force: true });
+      fs.rmSync(manifestPath(cwd, head_seq), { force: true });
+    }
+  } catch { /* best-effort: the next checkpoint prunes again */ }
+}
+
 export interface MaybeCheckpointResult {
   created: boolean;
   /** Records the journal grew since the last checkpoint (drove the decision). */
@@ -170,37 +197,47 @@ export interface MaybeCheckpointResult {
 }
 
 /**
- * Create a checkpoint ONLY if the journal has grown >= interval records past
- * the last checkpoint head (cheap head-seq check; no full scan unless building).
+ * Create a checkpoint ONLY if something can read it (resolveCheckpointRead, off
+ * by default: a snapshot is a full copy of the live entities, tens of MB on a
+ * mature store) and the journal has grown >= interval records past the last
+ * checkpoint head (cheap head-seq check; no full scan unless building).
  * Intended for off-hot-path callers (session-start maintenance). Journal-derived
  * (F6). No-op when the journal is off/empty or hasn't grown enough.
  */
 export function maybeCreateCheckpoint(cwd?: string, interval = DEFAULT_CHECKPOINT_INTERVAL): MaybeCheckpointResult {
+  if (!resolveCheckpointRead(cwd)) return { created: false, gap: 0, reason: 'checkpoint read disabled' };
   const head = journalHeadSeq(cwd);
   if (head === 0) return { created: false, gap: 0, reason: 'journal empty/off' };
   const last = loadLatestCheckpointManifest(cwd)?.head_seq ?? 0;
   const gap = head - last;
   if (gap < interval) return { created: false, gap, reason: `gap ${gap} < interval ${interval}` };
   const res = createCheckpoint(cwd);
+  if (res.manifest) pruneOldCheckpoints(res.manifest, cwd);
   return { created: res.created, gap, reason: res.reason };
 }
 
 /**
- * Highest-head_seq manifest on disk, or undefined if none. Selects by NUMERIC
- * head_seq parsed from the filename — lexicographic order on the 12-zero-pad
- * breaks once seq exceeds 12 digits (codex review LOW).
+ * Manifests on disk, highest head_seq first. Orders by NUMERIC head_seq parsed
+ * from the filename — lexicographic order on the 12-zero-pad breaks once seq
+ * exceeds 12 digits (codex review LOW). Lazy: the read path opens only the first.
  */
-export function loadLatestCheckpointManifest(cwd?: string): CheckpointManifest | undefined {
+function* checkpointManifests(cwd?: string): Generator<CheckpointManifest, undefined> {
   const dir = checkpointsDir(cwd);
-  if (!fs.existsSync(dir)) return undefined;
+  if (!fs.existsSync(dir)) return;
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.manifest.json'))
     .sort((a, b) => (parseInt(b, 10) || 0) - (parseInt(a, 10) || 0)); // numeric desc on the seq prefix
   for (const f of files) {
+    let manifest: CheckpointManifest;
     try {
-      return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf-8')) as CheckpointManifest;
-    } catch { /* skip corrupt manifest, try the next */ }
+      manifest = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf-8')) as CheckpointManifest;
+    } catch { continue; /* skip corrupt manifest, try the next */ }
+    yield manifest;
   }
-  return undefined;
+}
+
+/** Highest-head_seq readable manifest on disk, or undefined if none. */
+export function loadLatestCheckpointManifest(cwd?: string): CheckpointManifest | undefined {
+  return checkpointManifests(cwd).next().value;
 }
 
 export interface CheckpointVerification {

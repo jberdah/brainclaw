@@ -11,6 +11,8 @@ import { saveClaim } from '../../src/core/claims.js';
 import { saveRuntimeNote } from '../../src/core/runtime.js';
 import { loadState, saveState } from '../../src/core/state.js';
 import { appendAuditEntry } from '../../src/core/audit.js';
+import { DEFAULT_CHECKPOINT_INTERVAL } from '../../src/core/events/checkpoint.js';
+import { forceAppendJournalRecords, journalDir } from '../../src/core/events/journal.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 async function captureLogs(fn: () => void | Promise<void>): Promise<string[]> {
@@ -283,6 +285,30 @@ describe('session commands', { concurrency: false }, () => {
     const result = await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
     assert.equal(result.memory_pressure?.memory_pressure, true);
     assert.equal(result.memory_pressure?.done_plans, 50);
+  });
+
+  it('writes a journal checkpoint at session start only when checkpoint reads are enabled', async () => {
+    const savedFlag = process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+    const checkpoints = () => {
+      const dir = path.join(journalDir(workspace.dir), 'checkpoints');
+      return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.snapshot.json')) : [];
+    };
+    try {
+      forceAppendJournalRecords(Array.from({ length: DEFAULT_CHECKPOINT_INTERVAL }, (_, i) => ({
+        action: 'create' as const, item_type: 'decision' as const, item_id: `dec_${i}`, agent: 'system', payload: { id: `dec_${i}` },
+      })), workspace.dir);
+
+      delete process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+      assert.deepEqual(checkpoints(), []);
+
+      process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ = '1';
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+      assert.equal(checkpoints().length, 1);
+    } finally {
+      if (savedFlag === undefined) delete process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+      else process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ = savedFlag;
+    }
   });
 
   it('materializes a reflected handoff and auto-dispatches review when requested', async () => {

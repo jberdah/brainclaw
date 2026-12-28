@@ -401,10 +401,10 @@ export async function startSession(options: SessionStartOptions = {}): Promise<S
       }
     } catch { /* non-fatal — hygiene sweep must never block session start */ }
 
-    // pln#566 Inc0 — keep a recent journal-derived checkpoint available off the
-    // hot path so the (capability-gated, OFF by default) checkpointRead read
-    // path has something to serve once enabled. Gated by a growth threshold so
-    // it only builds occasionally; journal-derived (F6). Best-effort.
+    // pln#566 Inc0 — keep a recent journal-derived checkpoint for the
+    // checkpointRead read path. No-op while that capability is off (default):
+    // nothing else reads checkpoints. Built off the hot path, once per growth
+    // interval; journal-derived (F6). Best-effort.
     try {
       maybeCreateCheckpoint(options.cwd);
     } catch { /* non-fatal — checkpoint build must never block session start */ }
