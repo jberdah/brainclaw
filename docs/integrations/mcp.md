@@ -179,7 +179,7 @@ Codes you may see today:
 
 | Code | Emitted by | Meaning |
 |---|---|---|
-| `scope_already_claimed` | `bclaw_coordinate` | Another agent holds the scope |
+| `scope_already_claimed` | `bclaw_coordinate` | The target already holds the scope: `assign` reuses its claim. When **another** agent holds it, `assign` creates nothing and returns this code as an error |
 | `plan_already_assigned` | `bclaw_coordinate` | A second assignment on one plan |
 | `agent_validation_failed` | `bclaw_coordinate` | Target is not dispatchable |
 | `wrote_outside_claim_scope` | release / assignment-completed / harvest / session-end | Files were written outside the claim's declared scope. **Advisory** — the write already happened |

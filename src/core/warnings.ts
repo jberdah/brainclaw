@@ -172,6 +172,8 @@ export function scopeAlreadyClaimedWarning(input: {
   scope: string;
   existingAgent: string;
   existingClaimId: string;
+  /** Who the caller wanted on the scope, to propose as reroute targets. */
+  targetAgents?: string[];
 }): StructuredWarningInput {
   return {
     code: 'scope_already_claimed',
@@ -189,7 +191,10 @@ export function scopeAlreadyClaimedWarning(input: {
       },
       {
         tool: 'bclaw_coordinate',
-        args: { intent: 'reroute', task: `Reassign work on ${input.scope}`, scope: input.scope },
+        args: {
+          intent: 'reroute', task: `Reassign work on ${input.scope}`, scope: input.scope,
+          ...(input.targetAgents ? { targetAgents: input.targetAgents } : {}),
+        },
         when: 'hand the existing claim to another agent instead of double-claiming the scope',
       },
     ],

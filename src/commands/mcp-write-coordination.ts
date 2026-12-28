@@ -988,7 +988,8 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
 
   if (req.intent === 'assign') {
     const delivery_plan: CoordinateDeliveryEntry[] = [];
-    for (const agentName of resolvedAgents) {
+    const assignScope = req.scope ?? req.task;
+    const assignTargets = resolvedAgents.filter((agentName) => {
       // trp#51: dispatch-time validation rejects unknown profiles,
       // non-spawnable agents, and missing invoke_binary. Caller gets a
       // specific error code instead of a silent skip, so automated
@@ -1000,11 +1001,56 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
           code: check.code,
           reason: check.reason,
         }));
-        continue;
       }
+      return check.valid;
+    });
+
+    const refuseClaimedScope = (existingAgent: string, existingClaimId: string) => {
+      const conflict = scopeAlreadyClaimedWarning({
+        scope: assignScope, existingAgent, existingClaimId, targetAgents: assignTargets,
+      });
+      return {
+        response: createToolErrorResponse(conflict.code, `${conflict.message} Nothing was assigned.`, {
+          ...conflict.data, next_actions: conflict.next_actions,
+        }),
+      };
+    };
+    // A scope has one claim and one worktree, and all the targets of a call get
+    // the same scope: only one of them could work there. Refuse before the first
+    // write, so that no claim or message is left for the others.
+    if (assignTargets.length > 1) {
+      const holder = listClaims(dispatchCwd).find((c) => c.status === 'active' && c.scope === assignScope);
+      if (holder && !assignTargets.includes(holder.agent)) return refuseClaimedScope(holder.agent, holder.id);
+      return {
+        response: createToolErrorResponse(
+          'assign_requires_single_target',
+          `intent=assign gives a scope to one agent, but '${assignScope}' was offered to ${assignTargets.length}: ${assignTargets.join(', ')}.`
+          + `${holder ? ` ${holder.agent} already holds it (${holder.id}).` : ''} Nothing was assigned.`
+          + ' Name one target, or make one call per agent with a different scope each.',
+          {
+            scope: assignScope,
+            targets: assignTargets,
+            ...(holder ? { existing_agent: holder.agent, existing_claim_id: holder.id } : {}),
+            next_actions: [
+              {
+                tool: 'bclaw_coordinate',
+                args: { ...req, targetAgents: [holder?.agent ?? assignTargets[0]] },
+                when: 'to hand the whole scope to one agent',
+              },
+              {
+                tool: 'bclaw_coordinate',
+                args: { intent: 'consult', task: req.task, ...(req.scope ? { scope: req.scope } : {}), targetAgents: assignTargets },
+                when: 'to ask several agents for advice on the same scope',
+              },
+            ],
+          },
+        ),
+      };
+    }
+
+    for (const agentName of assignTargets) {
       // Ensure target agent is registered before creating claims/messages
       ensureAgentRegisteredForDispatch(agentName, dispatchCwd);
-      const assignScope = req.scope ?? req.task;
 
       // Guard: warn if there is already a non-archived assign message for this agent+scope
       if (hasActiveAssignment(agentName, assignScope, dispatchCwd)) {
@@ -1039,6 +1085,10 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
         // worktreeBaseRef invariant there (pln#520 Tier 2).
         worktreeBaseRef: req.ref,
       });
+      // Another agent holds the scope: the returned claim is its own, not ours.
+      if (claimResult.scopeConflict) {
+        return refuseClaimedScope(claimResult.conflictAgent ?? 'another agent', claimResult.claimId);
+      }
       const claimId = claimResult.claimId;
       if (claimResult.worktreeWarning) {
         warnings.push(claimResult.worktreeWarning);
