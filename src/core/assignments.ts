@@ -234,6 +234,12 @@ export interface TransitionOptions {
   error_message?: string;
   /** Disable AgentRun sync when the caller is managing a specific run attempt. */
   syncAgentRun?: boolean;
+  /**
+   * Set to false when the caller INFERS the transition (the sweeper): an
+   * administrative action is not a sign of life of the worker, so
+   * `last_heartbeat_at` keeps its value.
+   */
+  refreshHeartbeat?: boolean;
   /** Actor performing the transition (agent name or dispatcher). */
   actor?: string;
   actor_id?: string;
@@ -285,8 +291,8 @@ function transitionAssignmentInternal(
   // Idempotent: same-status transition is a no-op (handles network retries)
   if (assignment.status === newStatus) {
     // Still update heartbeat for liveness tracking
-    assignment.last_heartbeat_at = nowISO();
-    assignment.updated_at = assignment.last_heartbeat_at;
+    assignment.updated_at = nowISO();
+    if (options.refreshHeartbeat !== false) assignment.last_heartbeat_at = assignment.updated_at;
     saveAssignment(assignment, cwd);
     return { assignment, previous_status: newStatus, idempotent: true };
   }
@@ -309,7 +315,7 @@ function transitionAssignmentInternal(
   // Update status
   assignment.status = newStatus;
   assignment.updated_at = now;
-  assignment.last_heartbeat_at = now;
+  if (options.refreshHeartbeat !== false) assignment.last_heartbeat_at = now;
   if (options.status_reason) assignment.status_reason = options.status_reason;
   if (options.session_id) assignment.session_id = options.session_id;
   if (options.error_message) assignment.error_message = options.error_message;
