@@ -36,7 +36,7 @@ import { createCandidateFromInput } from './reflect.js';
 import { suggestCandidateTypes } from './reflect-runtime-note.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { appendAuditEntry, readAuditLog, type AuditAction, type AuditEntry } from '../core/audit.js';
-import { requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
+import { requireMinimumTrustLevel, requireRegisteredAgentIdentity, writerProvenance } from '../core/agent-registry.js';
 import { loadSessionSnapshot } from '../commands/session-start.js';
 import { extractFilesFromDiff } from '../commands/handoff.js';
 import { capHandoffDiff } from '../core/handoff-snapshot.js';
@@ -299,6 +299,7 @@ export async function endSession(options: SessionEndOptions = {}): Promise<Sessi
     tags: ['session'],
     visibility: 'shared',
     note_type: 'session_end',
+    provenance: writerProvenance({ name: actor.agent, id: actor.agent_id, sessionId }, options.cwd),
   }, options.cwd);
 
   // Reflect-handoff: materialize an open handoff from git commits since session start
@@ -514,6 +515,7 @@ function materializeSessionHandoff(input: {
     author: input.author,
     author_id: input.authorId,
     session_id: input.sessionId,
+    provenance: writerProvenance({ name: input.author, id: input.authorId, sessionId: input.sessionId }, cwd),
     status: 'open',
     plan_id: input.planId,
     narrative: input.narrative,

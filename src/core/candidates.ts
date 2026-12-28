@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CandidateSchema, type Candidate, type CandidateSource } from './schema.js';
+import { CandidateSchema, ProvenanceSchema, type Candidate, type CandidateSource, type Provenance } from './schema.js';
+import { writerProvenance } from './agent-registry.js';
 import { resolveEntityDir } from './io.js';
 import { mutate } from './mutation-pipeline.js';
 import { nowISO, getNextShortLabel } from './ids.js';
@@ -59,6 +60,21 @@ export function inferSourceFromOrigin(origin?: string): CandidateSource {
   // Unknown origin pattern — treat as agent since something explicit was set,
   // but not matching an auto pattern. Human sources typically have no origin.
   return 'agent';
+}
+
+/**
+ * Provenance of the item a candidate is promoted to: still the candidate's
+ * writer, not the reviewer who accepted it. Two kinds of stored value are not
+ * carried over and are derived from the author instead:
+ *   - `legacy` / `auto_reflect` are hidden from default reads, and an item a
+ *     reviewer just accepted must not disappear;
+ *   - `user` was the default for every writer before the kind was derived, so
+ *     on an older candidate it proves nothing.
+ */
+export function promotedProvenance(candidate: Candidate, cwd?: string): Provenance {
+  const stored = ProvenanceSchema.safeParse(candidate.provenance).data;
+  if (stored && !['legacy', 'auto_reflect', 'user'].includes(stored.kind)) return stored;
+  return writerProvenance({ name: candidate.author, id: candidate.author_id, sessionId: candidate.session_id }, cwd);
 }
 
 function inboxDir(cwd?: string, mode: 'read' | 'write' = 'read'): string {

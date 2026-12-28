@@ -14,6 +14,7 @@ import {
   type AgentIdentityDocument,
   type AgentKind,
   type AgentTrustLevel,
+  type Provenance,
 } from './schema.js';
 import { logger } from './logger.js';
 import { isObserverMode } from './observer-mode.js';
@@ -725,6 +726,35 @@ export function resolveCurrentAgentName(_cwd?: string, _homeDir?: string): strin
   const detected = detectAiAgent(process.env);
   if (detected) return detected.name;
   return process.env.USER ?? process.env.USERNAME ?? 'unknown';
+}
+
+/**
+ * Provenance of a record, derived from who actually writes it.
+ *
+ * `user` tells readers that a human stands behind the record, so it needs
+ * evidence: an identity registered as human, or the OS account itself — the
+ * name resolveCurrentAgentName() falls back to when no agent is detected.
+ * Everything else, an unidentified writer included, is recorded as `agent`.
+ *
+ * Pass the WRITER, not the author named in the payload: the author is content
+ * the writer chose.
+ */
+export function writerProvenance(
+  writer: { name?: string; id?: string; sessionId?: string },
+  cwd?: string,
+): Provenance {
+  const identity = (writer.id ? findAgentIdentityById(writer.id, cwd) : undefined)
+    ?? (writer.name ? findAgentIdentityByName(writer.name, cwd) : undefined);
+  const isHuman = identity && identity.kind !== 'unknown'
+    ? identity.kind === 'human'
+    : writer.name !== undefined && writer.name === (process.env.USER ?? process.env.USERNAME);
+  if (isHuman) return { kind: 'user', author: identity?.agent_name ?? writer.name };
+  const agentId = identity?.agent_id ?? writer.id;
+  return {
+    kind: 'agent',
+    ...(agentId ? { agent_id: agentId } : {}),
+    ...(writer.sessionId ? { session_id: writer.sessionId } : {}),
+  };
 }
 
 export function requireOperationalAgentIdentity(agentName?: string, cwd?: string, preferredDirName?: string): AgentIdentityDocument {

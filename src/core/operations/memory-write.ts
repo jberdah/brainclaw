@@ -15,6 +15,7 @@ import type {
   Decision,
   DecisionOutcome,
   MemoryVisibility,
+  Provenance,
   Severity,
   Trap,
   TrapStatus,
@@ -29,6 +30,7 @@ export interface CreateDecisionInput {
   tags?: string[];
   relatedPaths?: string[];
   planId?: string;
+  provenance?: Provenance;
 }
 
 export interface CreateDecisionResult {
@@ -51,6 +53,7 @@ export function createDecision(input: CreateDecisionInput, cwd: string): CreateD
       tags: input.tags ?? [],
       related_paths: input.relatedPaths,
       plan_id: input.planId,
+      provenance: input.provenance,
     };
 
     state.recent_decisions.push(entry);
@@ -68,6 +71,7 @@ export interface CreateConstraintInput {
   category?: ConstraintCategory;
   tags?: string[];
   relatedPaths?: string[];
+  provenance?: Provenance;
 }
 
 export interface CreateConstraintResult {
@@ -90,6 +94,7 @@ export function createConstraint(input: CreateConstraintInput, cwd: string): Cre
       category: input.category,
       tags: input.tags ?? [],
       related_paths: input.relatedPaths,
+      provenance: input.provenance,
     };
 
     state.active_constraints.push(entry);
@@ -112,6 +117,7 @@ export interface CreateTrapInput {
   visibility?: MemoryVisibility;
   hostId?: string;
   expiresAt?: string;
+  provenance?: Provenance;
 }
 
 export interface CreateTrapResult {
@@ -140,6 +146,7 @@ export function createTrap(input: CreateTrapInput, cwd: string): CreateTrapResul
     visibility,
     host_id: input.hostId,
     expires_at: input.expiresAt,
+    provenance: input.provenance,
   };
 
   if (visibility === 'shared') {

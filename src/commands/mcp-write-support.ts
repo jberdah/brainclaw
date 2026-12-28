@@ -20,12 +20,14 @@ import {
   requireRegisteredAgentIdentity,
   resolveCurrentAgentIdentity,
   resolveOrAutoRegisterAgentIdentity,
+  writerProvenance,
 } from '../core/agent-registry.js';
 import { loadClaim } from '../core/claims.js';
 import { loadConfig } from '../core/config.js';
 import { isObserverMode } from '../core/observer-mode.js';
 import { buildOperationalIdentity, loadCurrentSession, loadSessionById, saveCurrentSession } from '../core/identity.js';
 import type { ResolvedEffectiveCwd } from '../core/store-resolution.js';
+import type { Provenance } from '../core/schema.js';
 import { scanText } from '../core/security.js';
 import { toolResponse, type McpToolResponse, type McpToolErrorShape } from './mcp-contract.js';
 
@@ -127,6 +129,21 @@ export function resolveConnectionPrincipal(cwd?: string, sessionId?: string): Pi
 
   principalCache = { key, value };
   return value;
+}
+
+/**
+ * Provenance of a record written over this connection. The pinned principal
+ * wins over `fallback` (the identity the call resolved to): a curator may write
+ * under another agent's or a human's name, and that name is attribution, not
+ * the writer.
+ */
+export function connectionProvenance(
+  fallback: { agent_name?: string; agent_id?: string },
+  cwd?: string,
+  sessionId?: string,
+): Provenance {
+  const writer = resolveConnectionPrincipal(cwd, sessionId) ?? fallback;
+  return writerProvenance({ name: writer.agent_name, id: writer.agent_id, sessionId }, cwd);
 }
 
 export function resolveMutationIdentity(args: Record<string, unknown>, fields: { nameField: string; idField: string }, cwd?: string, sessionId?: string) {

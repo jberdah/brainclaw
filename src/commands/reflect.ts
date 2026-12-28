@@ -8,9 +8,9 @@ import { scanText } from '../core/security.js';
 import { nowISO, generateIdWithLabel } from '../core/ids.js';
 import { saveCandidate, generateCandidateIdWithLabel, listCandidates } from '../core/candidates.js';
 import { detectDuplicates } from '../core/duplicates.js';
-import { CandidateSourceSchema, RuntimeEventSchema, type CandidateSource, type CandidateType, type Candidate, type Constraint, type Decision, type Trap, type Handoff } from '../core/schema.js';
+import { CandidateSourceSchema, RuntimeEventSchema, type CandidateSource, type CandidateType, type Candidate, type Constraint, type Decision, type Trap, type Handoff, type Provenance } from '../core/schema.js';
 import { isReflectableRuntimeEvent, listRuntimeEventsBySession } from '../core/events.js';
-import { agentCanWriteDirect, requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
+import { agentCanWriteDirect, requireMinimumTrustLevel, requireRegisteredAgentIdentity, writerProvenance } from '../core/agent-registry.js';
 import { appendAuditEntry } from '../core/audit.js';
 import { generateTrapIdWithLabel } from '../core/traps.js';
 import { evaluateReflectionSafety } from '../core/reflection-safety.js';
@@ -32,6 +32,8 @@ export interface ReflectOptions {
   batch?: string;
   session?: string;
   cwd?: string;
+  /** Who writes the candidate, when the caller knows better than `author`. */
+  provenance?: Provenance;
 }
 
 export interface CandidateCreationResult {
@@ -242,6 +244,11 @@ export function createCandidateFromInput(
     starred_by: [],
     usage_count: 0,
     usage_events: [],
+    provenance: options.provenance ?? writerProvenance({
+      name: registeredAuthor.agent_name,
+      id: registeredAuthor.agent_id,
+      sessionId: actorIdentity.session_id,
+    }, options.cwd),
   };
   const safety = evaluateReflectionSafety({
     text,
@@ -309,32 +316,33 @@ export function createCandidateFromInput(
 
 function promoteCandidateToState(candidate: Candidate, cwd?: string): string {
   const state = loadState(cwd);
+  const provenance = candidate.provenance;
   let promotedItemId = '';
   switch (candidate.type) {
     case 'constraint': {
       const { id: cId, short_label } = generateIdWithLabel('active_constraints', cwd);
-      const entry: Constraint = { id: cId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, status: 'active', tags: candidate.tags, plan_id: candidate.plan_id };
+      const entry: Constraint = { id: cId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, status: 'active', tags: candidate.tags, plan_id: candidate.plan_id, provenance };
       state.active_constraints.push(entry);
       promotedItemId = entry.id;
       break;
     }
     case 'decision': {
       const { id: dId, short_label } = generateIdWithLabel('recent_decisions', cwd);
-      const entry: Decision = { id: dId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, related_paths: candidate.related_paths, plan_id: candidate.plan_id, tags: candidate.tags };
+      const entry: Decision = { id: dId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, related_paths: candidate.related_paths, plan_id: candidate.plan_id, tags: candidate.tags, provenance };
       state.recent_decisions.push(entry);
       promotedItemId = entry.id;
       break;
     }
     case 'trap': {
       const { id: tId, short_label } = generateTrapIdWithLabel(cwd);
-      const entry: Trap = { id: tId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, status: 'active', severity: candidate.severity ?? 'medium', tags: candidate.tags, plan_id: candidate.plan_id, visibility: 'shared' };
+      const entry: Trap = { id: tId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, status: 'active', severity: candidate.severity ?? 'medium', tags: candidate.tags, plan_id: candidate.plan_id, visibility: 'shared', provenance };
       state.known_traps.push(entry);
       promotedItemId = entry.id;
       break;
     }
     case 'handoff': {
       const { id: hId, short_label } = generateIdWithLabel('open_handoffs', cwd);
-      const entry: Handoff = { id: hId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, from: candidate.from ?? '', to: candidate.to ?? '', status: 'open', tags: candidate.tags, plan_id: candidate.plan_id, narrative: candidate.narrative, related_paths: candidate.related_paths };
+      const entry: Handoff = { id: hId, short_label, text: candidate.text, created_at: candidate.created_at, author: candidate.author, author_id: candidate.author_id, project_id: candidate.project_id, host_id: candidate.host_id, session_id: candidate.session_id, from: candidate.from ?? '', to: candidate.to ?? '', status: 'open', tags: candidate.tags, plan_id: candidate.plan_id, narrative: candidate.narrative, related_paths: candidate.related_paths, provenance };
       state.open_handoffs.push(entry);
       promotedItemId = entry.id;
       break;
