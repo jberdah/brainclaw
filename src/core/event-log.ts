@@ -356,6 +356,13 @@ const MAX_EVENT_LOG_BYTES = 10 * 1024 * 1024; // 10MB
 
 /**
  * Check if the event log needs rotation. Returns true if rotated.
+ *
+ * Deliberately has no production caller. Cursors are byte offsets into the
+ * current file and nothing reads the rotated one, so every reader that is
+ * behind loses its unseen events, and one that saves its cursor after the reset
+ * sees nothing until the new file outgrows the old offset. Readers already read
+ * from their offset only, and rotating frees no space. Seq-based cursors
+ * (docs/concepts/event-log-store.md §2.5) have to come first.
  */
 export function rotateEventLogIfNeeded(cwd?: string): boolean {
   const logPath = eventLogPath(cwd);
