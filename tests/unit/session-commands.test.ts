@@ -13,6 +13,8 @@ import { loadState, saveState } from '../../src/core/state.js';
 import { appendAuditEntry } from '../../src/core/audit.js';
 import { DEFAULT_CHECKPOINT_INTERVAL } from '../../src/core/events/checkpoint.js';
 import { forceAppendJournalRecords, journalDir } from '../../src/core/events/journal.js';
+import { verifyProjectionsAgainstJournal } from '../../src/core/events/verify.js';
+import { EntityNotFoundError, getEntity } from '../../src/core/entity-operations.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 async function captureLogs(fn: () => void | Promise<void>): Promise<string[]> {
@@ -308,6 +310,37 @@ describe('session commands', { concurrency: false }, () => {
     } finally {
       if (savedFlag === undefined) delete process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
       else process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ = savedFlag;
+    }
+  });
+
+  it('parks an old accepted auto-generated handoff at session start, in the state and in the journal', async () => {
+    const savedMode = process.env.BRAINCLAW_JOURNAL_MODE;
+    process.env.BRAINCLAW_JOURNAL_MODE = 'dual';
+    try {
+      const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+      const handoff = (id: string, status: 'open' | 'accepted') => ({
+        id, status, from: 'claude-code', to: 'reviewer', author: 'claude-code', tags: ['auto-handoff'],
+        text: `Session sess_${id} — auto-generated handoff\nCommits:\nabc123 fix`,
+        created_at: old.toISOString(), snapshot: { diff: 'diff --git a/x b/x' },
+      });
+      const state = loadState(workspace.dir);
+      state.open_handoffs.push(handoff('hnd_accepted', 'accepted'), handoff('hnd_open', 'open'));
+      saveState(state, workspace.dir);
+      const handoffsDir = path.join(workspace.dir, '.brainclaw', 'coordination', 'handoffs');
+      for (const id of ['hnd_accepted', 'hnd_open']) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
+      assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
+
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+
+      assert.deepEqual(loadState(workspace.dir).open_handoffs.map((h) => h.id), ['hnd_open']);
+      assert.throws(() => getEntity('handoff', 'hnd_accepted', workspace.dir), EntityNotFoundError);
+      assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
+      const parked = JSON.parse(fs.readFileSync(path.join(handoffsDir, 'compacted.jsonl'), 'utf-8'));
+      assert.equal(parked.id, 'hnd_accepted');
+      assert.equal(parked.snapshot.diff, 'diff --git a/x b/x');
+    } finally {
+      if (savedMode === undefined) delete process.env.BRAINCLAW_JOURNAL_MODE;
+      else process.env.BRAINCLAW_JOURNAL_MODE = savedMode;
     }
   });
 
