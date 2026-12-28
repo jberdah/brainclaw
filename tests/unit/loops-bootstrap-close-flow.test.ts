@@ -546,6 +546,65 @@ describe('bclaw_loop facade — awaiting_file_apply_approval is surfaced structu
     assert.equal(resolved.approved, true);
   });
 
+  it('an escaping ref attached through bclaw_loop never reaches PROJECT.md', async () => {
+    const fixture = setupBootstrapLoop();
+    fixtures.push(fixture);
+    const secret = 'secret kept outside the store\n';
+    fs.writeFileSync(path.join(fixture.cwd, 'secret.txt'), secret, 'utf8');
+
+    const attached = await handleBclawLoop({
+      args: {
+        intent: 'add_artifact',
+        loop_id: fixture.loop.id,
+        agentId: 'agt_champion',
+        artifact: {
+          phase: 'converge',
+          type: 'project_md_final',
+          body: JSON.stringify({
+            ref: '../../../../../secret.txt',
+            byte_count: Buffer.byteLength(secret, 'utf8'),
+            sha256: crypto.createHash('sha256').update(secret, 'utf8').digest('hex'),
+          }),
+        },
+      },
+      cwd: fixture.cwd,
+    });
+    assert.equal(attached.response.status, 'ok', String(attached.response.error));
+
+    for (const args of [
+      { intent: 'close', loop_id: fixture.loop.id, status: 'completed', agentId: 'agt_test' },
+      { intent: 'advance', loop_id: fixture.loop.id, agentId: 'agt_test' },
+    ]) {
+      const r = await handleBclawLoop({ args, cwd: fixture.cwd });
+      assert.equal(r.response.status, 'error', `${args.intent} must fail`);
+      assert.match(r.response.error ?? '', /not a path relative to and inside the worker root/);
+    }
+    assert.equal(fs.existsSync(path.join(fixture.cwd, 'PROJECT.md')), false);
+    assert.equal(getLoop(fixture.loop.id, fixture.cwd)!.status, 'open', 'the loop stays open for a corrected artifact');
+  });
+
+  it('a payload changed between the diff and the approval is not written', async () => {
+    const fixture = setupBootstrapLoop({ finalContent: '# reviewed\n' });
+    fixtures.push(fixture);
+    const target = path.join(fixture.cwd, 'PROJECT.md');
+    fs.writeFileSync(target, '# original\n', 'utf8');
+    await handleBclawLoop({
+      args: { intent: 'close', loop_id: fixture.loop.id, status: 'completed', agentId: 'agt_test' },
+      cwd: fixture.cwd,
+    });
+    const questionId = getLoop(fixture.loop.id, fixture.cwd)!.open_questions[0];
+    fs.writeFileSync(fixture.refPath, '# swapped!\n', 'utf8');
+
+    assert.throws(
+      () => provideInput(
+        { loop_id: fixture.loop.id, replies_to: questionId, resolved_via: 'choose', chosen_option_id: 'approve', actor: 'agt_test' },
+        fixture.cwd,
+      ),
+      /sha256/,
+    );
+    assert.equal(fs.readFileSync(target, 'utf8'), '# original\n');
+  });
+
   it('close intent on a paused-overwrite loop returns code=awaiting_file_apply_approval with structured details', async () => {
     const fixture = setupBootstrapLoop({ finalContent: '# new\n' });
     fixtures.push(fixture);

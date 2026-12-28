@@ -161,6 +161,20 @@ describe('readSurveySources — empty project', () => {
   });
 });
 
+describe('readSurveySources — manifest path containment', () => {
+  it('skips an entry point outside the project and logs the reason', () => {
+    const root = tmpdir();
+    const cwd = path.join(root, 'project');
+    fs.mkdirSync(cwd);
+    fs.writeFileSync(path.join(root, 'secret.js'), 'secret\n', 'utf8');
+    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ main: '../secret.js' }), 'utf8');
+
+    const res = readSurveySources(cwd);
+    assert.deepEqual(res.excerpts, []);
+    assert.ok(res.reasoning_log.some((l) => l.startsWith('skipped ../secret.js')));
+  });
+});
+
 describe('readSurveySources — 1MB individual safety cap', () => {
   it('skips files larger than 1MB and logs the reason', () => {
     const cwd = tmpdir();

@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { memoryDir, writeFileAtomic } from '../../io.js';
 import { nowISO } from '../../ids.js';
+import { ArtifactResolverError, resolveContainedWorkerPath } from '../artifact-resolver.js';
 import {
   LoopArtifactSchema,
   RefBasedArtifactBodySchema,
@@ -49,14 +50,19 @@ export interface WriteProjectMdOptions {
 }
 
 /**
- * Directory where ref-based artifact payloads for a given loop live on disk.
- * No central helper exists yet, so this is the canonical place to compute it.
- * Layout mirrors the thread/event storage convention in store.ts:
+ * Real directory where ref-based artifact payloads for a given loop live:
  *
  *   <memoryDir>/loops/threads/<loop_id>/artifacts/<ref>
+ *
+ * Brainclaw creates `threads/`; the worker creates everything below it, so the
+ * directory is itself contained — a `<loop_id>` or `artifacts` link would
+ * otherwise make an outside directory the "trusted" root of every ref.
  */
-function loopArtifactsDir(loopId: string, cwd?: string): string {
-  return path.join(memoryDir(cwd ?? process.cwd()), 'loops', 'threads', loopId, 'artifacts');
+function loopArtifactsDir(loopId: string, cwd: string): string {
+  return resolveContainedWorkerPath(
+    path.join(memoryDir(cwd), 'loops', 'threads'),
+    path.join(loopId, 'artifacts'),
+  );
 }
 
 /**
@@ -84,6 +90,32 @@ function parseRefBody(artifact: LoopArtifact): RefBasedArtifactBody {
     );
   }
   return RefBasedArtifactBodySchema.parse(JSON.parse(artifact.body));
+}
+
+/**
+ * Read the payload behind a worker-supplied ref: contained in the loop's
+ * artifacts directory, and byte-for-byte the content the artifact declared at
+ * attach time. The content ends up in PROJECT.md, which every agent reads, so a
+ * payload that changed since it was attached (or since the operator approved its
+ * diff) must stop the write, not slip through.
+ */
+function readRefPayload(artifactsDir: string, body: RefBasedArtifactBody): string {
+  const sourcePath = resolveContainedWorkerPath(artifactsDir, body.ref);
+  const payload = fs.readFileSync(sourcePath);
+  if (payload.length !== body.byte_count) {
+    throw new ArtifactResolverError(
+      'byte_count_mismatch',
+      `writeProjectMdSafe: "${body.ref}" is ${payload.length} bytes, artifact declares ${body.byte_count}; attach a new project_md_final describing the file on disk`,
+    );
+  }
+  const sha256 = sha256Hex(payload);
+  if (sha256 !== body.sha256) {
+    throw new ArtifactResolverError(
+      'sha256_mismatch',
+      `writeProjectMdSafe: "${body.ref}" has sha256 ${sha256}, artifact declares ${body.sha256}; attach a new project_md_final describing the file on disk`,
+    );
+  }
+  return payload.toString('utf8');
 }
 
 /**
@@ -116,8 +148,8 @@ function generateUnifiedDiff(
   return lines.join('\n');
 }
 
-function sha256Hex(content: string): string {
-  return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+function sha256Hex(content: string | Buffer): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
 }
 
 /**
@@ -145,8 +177,8 @@ export function writeProjectMdSafe(
   }
 
   const body = parseRefBody(finalArtifact);
-  const sourcePath = path.join(loopArtifactsDir(loop.id, resolvedCwd), body.ref);
-  const sourceContent = fs.readFileSync(sourcePath, 'utf8');
+  const artifactsDir = loopArtifactsDir(loop.id, resolvedCwd);
+  const sourceContent = readRefPayload(artifactsDir, body);
 
   const exists = fs.existsSync(target_path);
   const isEmpty = exists && fs.statSync(target_path).size === 0;
@@ -184,9 +216,7 @@ export function writeProjectMdSafe(
 
   const artifactId = `art_${crypto.randomBytes(6).toString('hex')}`;
   const patchRef = `${artifactId}.patch`;
-  const patchPath = path.join(loopArtifactsDir(loop.id, resolvedCwd), patchRef);
-  fs.mkdirSync(path.dirname(patchPath), { recursive: true });
-  writeFileAtomic(patchPath, diff);
+  writeFileAtomic(path.join(artifactsDir, patchRef), diff);
 
   const refBody: RefBasedArtifactBody = {
     ref: patchRef,

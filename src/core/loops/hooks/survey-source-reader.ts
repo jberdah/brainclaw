@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { resolveContainedWorkerPath } from '../artifact-resolver.js';
+
 /**
  * pln#516 step 1 — bootstrap `survey` source reader.
  *
@@ -87,9 +89,12 @@ export function readSurveySources(
   }
 
   for (const relPath of candidates) {
-    const absPath = path.join(cwd, relPath);
+    let absPath: string;
     let stat: fs.Stats;
     try {
+      // The entry point is a name taken from a manifest (`main`, `bin`, ...):
+      // excerpts must come from the surveyed project only.
+      absPath = resolveContainedWorkerPath(cwd, relPath);
       stat = fs.statSync(absPath);
     } catch (err) {
       log.push(`skipped ${relPath}: ${(err as Error).message}`);
