@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
@@ -121,7 +122,7 @@ describe('memory-git', () => {
     fs.mkdirSync(path.dirname(compactedPath), { recursive: true });
     fs.writeFileSync(compactedPath, '{"id":"dec_old"}\n', 'utf-8');
 
-    assert.equal(commitMemoryChange('durable artifacts', workspace.dir), true);
+    assert.equal(commitMemoryChange('durable artifacts', workspace.dir), false, 'none of them is versioned');
 
     const success = rollbackMemory(initialHead, workspace.dir);
     assert.equal(success, true);
@@ -227,6 +228,117 @@ describe('memory-git', () => {
     assert.equal(fs.readFileSync(legacyConstraintPath, 'utf-8'), 'id: cst_legacy\ntext: before\n');
     // Preserved as durable artifact even after rollback.
     assert.equal(fs.readFileSync(durableArchivePath, 'utf-8'), '{"id":"pln_archived_after"}\n');
+  });
+
+  describe('journals and derived data', () => {
+    // One file per kind of unversioned data, at the depth brainclaw writes it.
+    const DERIVED = [
+      'events.jsonl', 'usage.jsonl', 'audit.log', 'audit.1700000000000.log',
+      'events/meta.json', 'events/seg-00000001.jsonl', 'events/checkpoints/000000000500.snapshot.json',
+      '.cursors/testuser.json', 'code/manifest.json', 'gc-backups/compact-test.jsonl',
+      'migration-backups/genesis-test/state.json', 'recovery-backups/restore-test/plan.json',
+      'loops/events/lop_1.jsonl', 'coordination/runtime/log/run_1.stdout.log',
+      'coordination/plans/archive.jsonl', 'memory/decisions/compacted.jsonl',
+    ];
+    const inStore = (rel: string) => path.join(workspace.dir, '.brainclaw', rel);
+    const git = (args: string[], input?: string) =>
+      execFileSync('git', args, { cwd: inStore('.'), encoding: 'utf-8', input, maxBuffer: 64 * 1024 * 1024 });
+    const tracked = () => new Set(git(['ls-files']).split('\n').filter(Boolean));
+    const writeDerived = (content: string) => {
+      for (const rel of DERIVED) {
+        fs.mkdirSync(path.dirname(inStore(rel)), { recursive: true });
+        fs.writeFileSync(inStore(rel), content);
+      }
+    };
+    const saveDecision = (id: string) => {
+      const state = loadState(workspace.dir);
+      state.recent_decisions.push({
+        id, text: id, created_at: new Date().toISOString(), author: 'testuser', tags: [],
+      } as any);
+      saveState(state, workspace.dir);
+    };
+    /** A repo as older versions left it: everything but temp files is versioned. */
+    const initLegacyRepo = (gitignore = '*.tmp\n*.lock\n') => {
+      git(['init', '--quiet']);
+      git(['config', 'user.name', 'brainclaw']);
+      git(['config', 'user.email', 'brainclaw@local']);
+      fs.writeFileSync(inStore('.gitignore'), gitignore);
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', 'legacy snapshot']);
+    };
+    const assertOnDiskOnly = (content: string) => {
+      const files = tracked();
+      assert.deepEqual(DERIVED.filter((rel) => files.has(rel)), [], 'none is versioned');
+      for (const rel of DERIVED) assert.equal(fs.readFileSync(inStore(rel), 'utf-8'), content, rel);
+    };
+
+    it('a new store never versions them', () => {
+      writeDerived('v1');
+      initMemoryRepo(workspace.dir);
+      assertOnDiskOnly('v1');
+
+      writeDerived('v2');
+      saveDecision('dec_new');
+      fs.writeFileSync(inStore('events.jsonl'), 'v2'); // saveState appended to it
+      assertOnDiskOnly('v2');
+      assert.ok(tracked().has('memory/decisions/dec_new.json'));
+      assert.ok(tracked().has('config.yaml'));
+    });
+
+    it('an existing store stops versioning them at its next write and can still roll back past it', () => {
+      saveDecision('dec_before');
+      writeDerived('v1');
+      fs.writeFileSync(inStore('mine.jsonl'), 'x');
+      initLegacyRepo('*.tmp\n*.lock\n\n# my rules\nnotes/\n!mine.jsonl\n');
+      assert.deepEqual(DERIVED.filter((rel) => !tracked().has(rel)), [], 'the legacy repo versions them');
+      const legacyHead = getMemoryHead(workspace.dir)!;
+
+      saveDecision('dec_after');
+      const files = tracked();
+      assert.deepEqual(DERIVED.filter((rel) => files.has(rel)), []);
+      for (const rel of DERIVED) assert.ok(fs.readFileSync(inStore(rel), 'utf-8').startsWith('v1'), rel);
+
+      const ignoreLines = fs.readFileSync(inStore('.gitignore'), 'utf-8').split('\n');
+      for (const line of ['*.tmp', '*.lock', '# my rules', 'notes/', '!mine.jsonl']) {
+        assert.equal(ignoreLines.filter((l) => l === line).length, 1, `"${line}" is kept once`);
+      }
+      assert.ok(files.has('mine.jsonl'), 'a user rule has the last word');
+
+      assert.equal(rollbackMemory(legacyHead, workspace.dir), true);
+      assert.deepEqual(loadState(workspace.dir).recent_decisions.map((d) => d.id), ['dec_before']);
+      assert.equal(fs.readFileSync(inStore('audit.log'), 'utf-8'), 'v1');
+    });
+
+    it('runs once: a later edit of .gitignore belongs to the user', () => {
+      initMemoryRepo(workspace.dir);
+      fs.writeFileSync(inStore('.gitignore'), '*.tmp\n*.lock\n');
+      saveDecision('dec_later');
+      assert.equal(fs.readFileSync(inStore('.gitignore'), 'utf-8'), '*.tmp\n*.lock\n');
+    });
+
+    it('a locked index postpones the change without blocking writes', () => {
+      writeDerived('v1');
+      initLegacyRepo();
+      fs.writeFileSync(inStore('.git/index.lock'), '');
+      saveDecision('dec_locked');
+      assert.equal(loadState(workspace.dir).recent_decisions.length, 1, 'the write itself succeeds');
+      assert.ok(tracked().has('audit.log'));
+
+      fs.rmSync(inStore('.git/index.lock'));
+      assert.equal(commitMemoryChange('retry', workspace.dir), true);
+      assert.equal(tracked().has('audit.log'), false);
+      assert.ok(tracked().has('memory/decisions/dec_locked.json'));
+    });
+
+    it('untracks more paths than a default output buffer holds', () => {
+      initLegacyRepo();
+      const blob = git(['hash-object', '-w', '--stdin'], 'x').trim();
+      const entries = Array.from({ length: 8000 }, (_, i) => `100644 ${blob}\tgc-backups/${'x'.repeat(130)}-${i}.jsonl\n`);
+      git(['update-index', '--index-info'], entries.join(''));
+      git(['commit', '--quiet', '-m', 'many backups']);
+      assert.equal(commitMemoryChange('first write', workspace.dir), true);
+      assert.equal([...tracked()].filter((f) => f.startsWith('gc-backups/')).length, 0);
+    });
   });
 
   it('no-ops when no memory repo exists', () => {
