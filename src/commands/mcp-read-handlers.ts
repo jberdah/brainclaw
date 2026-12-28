@@ -24,7 +24,7 @@ import { listArchivedCandidates, listCandidates, resolvedSource } from '../core/
 import type { CandidateSource } from '../core/schema.js';
 import { listClaims, assessClaimLiveness } from '../core/claims.js';
 import { listAssignments } from '../core/assignments.js';
-import { listAgentRuns } from '../core/agentruns.js';
+import { listAgentRuns, runNeedsAttention } from '../core/agentruns.js';
 import { reconcileAgentRun } from '../core/agentrun-reconciler.js';
 import { isObserverMode } from '../core/observer-mode.js';
 import { getDispatchStatus } from '../core/dispatch-status.js';
@@ -605,14 +605,14 @@ function dispatchReadTool(
     // runs. The 2026-06-10 calibration: the badge previously read only
     // pendingActions and chronically undercounted while the Attention
     // section showed N >> badge. The badge must NEVER be smaller than the
-    // section header it represents.
+    // section header it represents: runNeedsAttention, which decides which runs
+    // count, is mirrored by the extension.
     const pendingCandidates = listCandidates('pending', cwd);
     const pendingHumanCandidates = pendingCandidates.filter((c) => resolvedSource(c) !== 'auto');
     const allAssignments = listAssignments(cwd);
     const blockedAssignments = allAssignments.filter((a) => a.status === 'blocked');
-    const allRuns = listAgentRuns(cwd);
-    const staleRuns = allRuns.filter((r) =>
-      r.status === 'blocked' || r.status === 'waiting_input' || r.status === 'failed');
+    const assignmentStatus = new Map(allAssignments.map((a) => [a.id, a.status]));
+    const staleRuns = listAgentRuns(cwd).filter((r) => runNeedsAttention(r, assignmentStatus.get(r.assignment_id)));
     const attentionRequiredComposite =
       pendingActions.length +
       pendingHumanCandidates.length +

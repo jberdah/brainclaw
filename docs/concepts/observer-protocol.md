@@ -186,10 +186,12 @@ board sections are derived; a record invalidates only the sections its
 | `session`/`*_progress` (observability) | ACTIVITY feed only — never a section state change |
 
 `attention_required` is computed by the observer from the projection (actions +
-human candidates + blocked/failed assignments + failed runs + evidence-
-contradicted terminals), matching what the server-side composite returns — the
-surface must not under-count by reading "actions only" (the pln#559 fix, now in
-the projection rule).
+human candidates + blocked assignments + runs that still need attention),
+matching what the server-side composite returns — the surface must not
+under-count by reading "actions only" (the pln#559 fix, now in the projection
+rule). A run needs attention when it is `blocked`, `waiting_input`, or `failed`
+within the last 7 days, and its assignment is not `completed`, `cancelled` or
+`rerouted`.
 
 ### 6.1 Dual-mode coverage gap (CLOSED by pln#568 phase 1.5)
 

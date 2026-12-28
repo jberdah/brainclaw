@@ -20,7 +20,7 @@ import {
 } from './tree-helpers';
 import type { OpenEntityArgs, SupportedEntity } from './content-provider';
 import { BoardObserver, mergeCounts, type CursorMemento, type SeedCounts } from './board-observer';
-import { filterPending, selectInProgress } from './board-projection';
+import { filterPending, selectAttentionRuns, selectInProgress } from './board-projection';
 
 export interface BoardProject {
   path: string;
@@ -1848,8 +1848,13 @@ export class BrainclawBoardProvider implements vscode.TreeDataProvider<Brainclaw
         board.active_actions = actions;
         board.active_assignments = assignments;
         board.pending_candidates = candidates;
-        board.active_runs = runs.filter((run: any) =>
-          run.status === 'blocked' || run.status === 'waiting_input' || run.status === 'failed');
+        // The rule needs the assignment of each run: look up only those left.
+        const openRuns = selectAttentionRuns(runs, [], Date.now());
+        const runAssignments = await Promise.all(openRuns.map((run: any) =>
+          client.callTool('bclaw_get', { entity: 'assignment', id: run.assignment_id })
+            .then((r) => (r.item ?? {}) as Record<string, unknown>)
+            .catch(() => ({} as Record<string, unknown>))));
+        board.active_runs = selectAttentionRuns(openRuns, runAssignments, Date.now());
         const hints = (context as { workflow_hints?: string[] }).workflow_hints;
         board.workflow_hints = Array.isArray(hints) ? hints : [];
         return board;
@@ -1993,7 +1998,7 @@ export class BrainclawBoardProvider implements vscode.TreeDataProvider<Brainclaw
         board.active_actions = filterPending(projected.active_actions);
         board.pending_candidates = filterPending(projected.pending_candidates);
         board.active_assignments = projected.active_assignments;
-        board.active_runs = projected.active_runs;
+        board.active_runs = selectAttentionRuns(projected.active_runs, projected.active_assignments, Date.now());
         const client = await this._getMcpClient(normalizedPath);
         const context = client
           ? await client.callTool('bclaw_context', { kind: 'memory', profile: 'quick' })

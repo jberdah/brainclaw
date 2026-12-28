@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { applyRecord, type Projection, type JournalRecord } from './journal-consumer.js';
-import { projectBoard, projectCounts, attentionRequired, selectInProgress, filterPending } from './board-projection.js';
+import { projectBoard, projectCounts, attentionRequired, selectAttentionRuns, selectInProgress, filterPending } from './board-projection.js';
 
 let seq = 0;
 function put(proj: Projection, item_type: string, item_id: string, payload: Record<string, unknown>): void {
@@ -82,6 +82,29 @@ describe('board adapters (pln#560 s2 slice2)', () => {
     assert.equal(att.blocked_assignments, 1);
     assert.equal(att.stale_runs, 2);
     assert.equal(att.total, 5);
+  });
+
+  it('a run calls for attention only while it is recent and its assignment is not settled', () => {
+    // Same cases as the server test of the badge (tests/unit/mcp-read-tools.test.ts).
+    const ago = (days: number): string => new Date(Date.now() - days * 24 * 60 * 60_000).toISOString();
+    const proj: Projection = new Map();
+    const run = (id: string, status: string, assignmentStatus: string, failed_at?: string): void => {
+      put(proj, 'assignment', `as_${id}`, { id: `as_${id}`, status: assignmentStatus });
+      put(proj, 'agent_run', id, { id, status, assignment_id: `as_${id}`, failed_at });
+    };
+    run('recent', 'failed', 'failed', ago(0.1));
+    run('old', 'failed', 'failed', ago(8));
+    run('delivered', 'failed', 'completed', ago(0.1));
+    run('decided', 'failed', 'cancelled', ago(0.1));
+    run('waiting', 'waiting_input', 'started');
+    run('blocked', 'blocked', 'started');
+    run('waiting_done', 'waiting_input', 'completed');
+    run('blocked_moved', 'blocked', 'rerouted');
+
+    const board = projectBoard(proj);
+    const kept = selectAttentionRuns(board.active_runs, board.active_assignments, Date.now());
+    assert.deepEqual(kept.map((r) => r['id']).sort(), ['blocked', 'recent', 'waiting']);
+    assert.equal(attentionRequired(board).stale_runs, 3, 'the badge counts exactly the runs the section lists');
   });
 
   it('candidate source resolution mirrors board_summary exactly', () => {

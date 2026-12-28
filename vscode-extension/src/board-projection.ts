@@ -180,11 +180,38 @@ export function projectBoard(projection: Projection): ProjectedBoard {
   return board;
 }
 
+const FAILED_RUN_ATTENTION_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * The runs that still call for attention. Local mirror of
+ * src/core/agentruns.ts:runNeedsAttention, which computes the badge: the
+ * Attention section must list exactly the runs the badge counts, so change both
+ * together. A run whose assignment is not in `assignments` is kept.
+ */
+export function selectAttentionRuns<T extends Record<string, unknown>>(
+  runs: T[],
+  assignments: Record<string, unknown>[],
+  nowMs: number,
+): T[] {
+  const settled = new Set(assignments
+    .filter((a) => ['completed', 'cancelled', 'rerouted'].includes(statusOf(a, 'active')))
+    .map((a) => a['id']));
+  return runs.filter((run) => {
+    if (settled.has(run['assignment_id'])) { return false; }
+    const status = statusOf(run, 'active');
+    if (status === 'failed') {
+      const failedAt = Date.parse(String(run['failed_at'] ?? run['created_at']));
+      return !(nowMs - failedAt > FAILED_RUN_ATTENTION_MS); // undated: keep it
+    }
+    return status === 'blocked' || status === 'waiting_input';
+  });
+}
+
 /**
  * The attention composite, byte-for-byte the server's definition
  * (src/commands/mcp-read-handlers.ts: pending actions + non-auto pending
- * candidates + blocked assignments + stale runs). Computed from the journal
- * projection so the surface no longer reads it from `board_summary`.
+ * candidates + blocked assignments + runs that need attention). Computed from
+ * the journal projection so the surface no longer reads it from `board_summary`.
  *
  * Since pln#568 every input to this composite IS journaled with post-images;
  * the caller trusts it once the journal is authoritative for the registry
@@ -197,10 +224,7 @@ export function attentionRequired(board: ProjectedBoard): AttentionBreakdown {
     (c) => statusOf(c, 'pending') === 'pending' && resolvedCandidateSource(c) !== 'auto',
   ).length;
   const blocked_assignments = board.active_assignments.filter((a) => statusOf(a, 'active') === 'blocked').length;
-  const stale_runs = board.active_runs.filter((r) => {
-    const s = statusOf(r, 'active');
-    return s === 'blocked' || s === 'waiting_input' || s === 'failed';
-  }).length;
+  const stale_runs = selectAttentionRuns(board.active_runs, board.active_assignments, Date.now()).length;
   return {
     total: pending_actions + pending_human_candidates + blocked_assignments + stale_runs,
     pending_actions, pending_human_candidates, blocked_assignments, stale_runs,

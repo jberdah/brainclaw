@@ -6,8 +6,8 @@ import { handleMcpReadToolCall } from '../../src/commands/mcp.js';
 import { startSession } from '../../src/commands/session-start.js';
 import { createInstruction } from '../../src/core/instructions.js';
 import { saveClaim } from '../../src/core/claims.js';
-import { createAssignment, transitionAssignment } from '../../src/core/assignments.js';
-import { createAgentRun, transitionAgentRun } from '../../src/core/agentruns.js';
+import { createAssignment, loadAssignment, saveAssignment, transitionAssignment } from '../../src/core/assignments.js';
+import { createAgentRun, saveAgentRun, transitionAgentRun } from '../../src/core/agentruns.js';
 import { queryRuntimeEvents } from '../../src/core/events.js';
 import { saveRuntimeNote } from '../../src/core/runtime.js';
 import { createSequence } from '../../src/core/sequence.js';
@@ -942,5 +942,46 @@ describe('commands/mcp read tools', () => {
     const parsed = JSON.parse(result.content[0].text as string);
     assert.equal(parsed.in_progress, summary.in_progress);
     assert.equal(parsed.plans.todo, summary.plans.todo);
+  });
+
+  it('counts a run as attention only while it is recent and its assignment is not settled', () => {
+    const DAY = 24 * 60;
+    const seedRun = (
+      status: 'failed' | 'waiting_input' | 'blocked',
+      assignmentStatus: 'started' | 'failed' | 'completed' | 'cancelled' | 'rerouted',
+      failedMinutesAgo?: number,
+    ): string => {
+      const assignment = createAssignment({
+        claim_id: 'clm_attention', agent: 'copilot', dispatcher_agent: 'copilot',
+        scope: 'src/attention/', description: 'attention badge',
+      }, workspace.dir);
+      saveAssignment({ ...loadAssignment(assignment.id, workspace.dir)!, status: assignmentStatus }, workspace.dir);
+      const run = createAgentRun({
+        assignment_id: assignment.id, claim_id: 'clm_attention', agent: 'copilot',
+        transport: 'cli_spawn', scope: 'src/attention/', description: 'attention badge',
+      }, workspace.dir);
+      saveAgentRun({
+        ...run, status,
+        ...(failedMinutesAgo === undefined ? {} : { failed_at: iso(failedMinutesAgo) }),
+      }, workspace.dir);
+      return run.id;
+    };
+    seedRun('failed', 'failed', 60); // counted
+    seedRun('failed', 'failed', 8 * DAY); // old failure
+    seedRun('failed', 'completed', 60); // the work was delivered anyway
+    seedRun('failed', 'cancelled', 60); // someone decided
+    const waiting = seedRun('waiting_input', 'started'); // counted
+    const blocked = seedRun('blocked', 'started'); // counted
+    seedRun('waiting_input', 'completed');
+    seedRun('blocked', 'rerouted');
+
+    const summary = handleMcpReadToolCall('bclaw_get_agent_board_summary', {}, { cwd: workspace.dir })
+      .structuredContent as { attention_required: number; attention_breakdown: { stale_runs: number } };
+    assert.equal(summary.attention_breakdown.stale_runs, 3);
+    assert.equal(summary.attention_required, 3);
+
+    const board = handleMcpReadToolCall('bclaw_get_agent_board', { agent: 'copilot' }, { cwd: workspace.dir })
+      .structuredContent as { active_runs: Array<{ id: string }> };
+    assert.deepEqual(board.active_runs.map((r) => r.id).sort(), [waiting, blocked].sort(), 'the full board follows the same rule');
   });
 });
