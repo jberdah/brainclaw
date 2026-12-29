@@ -675,7 +675,7 @@ describe('brainclaw CLI', () => {
       const res = run(['context', '--for', 'auth', '--since-session', 'sess_cli_diff', '--json'], dir);
       assert.equal(res.exitCode, 0);
       const parsed = JSON.parse(res.stdout);
-      assert.equal(parsed.context_schema, '1.2');
+      assert.equal(parsed.context_schema, '1.3');
       assert.equal(parsed.context_diff.since_session, 'sess_cli_diff');
       assert.equal(parsed.context_diff.counts.decisions, 1);
       assert.equal(parsed.context_diff.counts.total, 1);

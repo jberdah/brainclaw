@@ -715,7 +715,7 @@ describe('core/context', () => {
       cwd: workspace.dir,
     });
 
-    assert.equal(result.context_schema, '1.2');
+    assert.equal(result.context_schema, '1.3');
     assert.equal(result.memory_density, 'low');
     assert.equal(result.bootstrap_available, true);
     assert.ok((result.derived_signals?.length ?? 0) > 0);
@@ -728,14 +728,14 @@ describe('core/context', () => {
     assert.match(result.digest ?? '', /Agent rule: Read AGENTS\.md before edits/);
 
     const markdown = renderContextMarkdown(result, false);
-    assert.match(markdown, /Context schema: 1\.2/);
+    assert.match(markdown, /Context schema: 1\.3/);
     assert.match(markdown, /Derived signals:/);
     assert.match(markdown, /No relevant canonical memory found\./);
     assert.match(markdown, /Execution context:/);
     assert.match(markdown, /Agent tooling:/);
 
     const template = renderContextPromptTemplate(result, false);
-    assert.match(template, /context_schema: 1\.2/);
+    assert.match(template, /context_schema: 1\.3/);
   });
 
   it('resolves a child project store when a workspace target path points into a nested project', () => {
@@ -929,7 +929,7 @@ describe('core/context', () => {
       cwd: workspace.dir,
     });
 
-    assert.equal(result.context_schema, '1.2');
+    assert.equal(result.context_schema, '1.3');
     assert.ok(result.context_diff);
     assert.equal(result.context_diff?.since_session, 'sess_ctx_diff');
     assert.equal(result.context_diff?.counts.constraints, 1);

@@ -10,6 +10,19 @@ guarantees this changelog follows.
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-12-29
+
+**Changed — answers that callers may have to handle**
+
+- `bclaw_coordinate(intent="assign")` returns the error `scope_already_claimed`
+  for a scope held by another agent, instead of a warning, and
+  `assign_requires_single_target` when several agents would get one scope.
+- `bclaw_context` emits `context_schema: "1.3"`: open plans are in
+  `plan_summary`, and `omitted` counts what was left out. See
+  [context-format-changelog.md](context-format-changelog.md).
+- Lookups by id no longer search unrelated projects of the home directory: they
+  return `not_found`. Name the `project`, or link it.
+
 **Fixed — accepting a candidate promotes it**
 
 - `bclaw_transition(entity="candidate", to="accepted")` now promotes the

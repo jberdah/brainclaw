@@ -7,6 +7,62 @@ and brainclaw adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-12-29
+
+Agents now receive the memory that concerns what they work on, and coordination
+records follow what really happened. Some answers change: read "Changed" before
+upgrading a client that parses them.
+
+### Changed
+
+- **Context serves what concerns the target.** `bclaw_context` puts items linked
+  to the target first, then those that name it, and drops items linked only to
+  other files. Open plans move from `selected` to `plan_summary`, `omitted`
+  counts what was left out, and `budget_tokens` covers the whole answer. The
+  context format is now `1.3`.
+- **`bclaw_work` gives the memory of the scope.** Its compact answer lists up to
+  six items about the scope and the plan being claimed. The code brief considers
+  every record in force instead of the 50 most recent of each kind.
+- **`assign` refuses instead of warning.** A scope held by another agent returns
+  `scope_already_claimed`; several agents for one scope return
+  `assign_requires_single_target`.
+- **Accepting or rejecting a proposal through `bclaw_transition` requires trust
+  level `trusted` or `curator`**, like `brainclaw accept`. In a store with one
+  person and several agents, the VS Code Accept button shows an error that gives
+  the command to run.
+- **Agents are recorded as agents.** Records written over MCP are attributed to a
+  human only when the server recognizes an identity registered as human. Existing
+  records are not rewritten.
+- **Old accepted handoffs leave the live state.** Auto-generated ones older than
+  30 days are parked at session start, with a backup.
+- **Lookups by id stay in the project tree.** Unrelated projects elsewhere in the
+  home directory are searched only when they are named or linked.
+
+### Fixed
+
+- **An accepted proposal reaches memory.** `bclaw_transition` archived it without
+  creating the item. `brainclaw doctor` lists the lost ones, and
+  `brainclaw accept <id> --by <reviewer>` recovers them.
+- **Calls by id no longer walk the home directory**, which could take minutes on a
+  machine with a user-level store. Dispatched workers find their project from
+  their worktree.
+- **`worktree clean` never removes the worktree it runs from**, finds claims in
+  the main store, and removes nothing when git does not answer.
+- **Abandoned work is no longer marked accepted.** An expired offer needs recent
+  evidence of a worker, and the attention badge no longer counts old failures.
+- **The main causes of unbounded store growth are gone.** Unused checkpoints are
+  no longer written, and journals, logs and the Code Map index leave the store's
+  internal git history. Nothing already on disk is purged.
+- **A second dispatch on the same branch reuses its worktree** when the home
+  directory is reached through a short name or a link.
+
+### Security
+
+- Loop artifact references must stay inside the loop's directory and match their
+  declared size and digest, and approving a `PROJECT.md` writes the version that
+  was reviewed.
+- `zod` is raised to 4.6.6, which fixes a memory exhaustion advisory.
+
 ## [1.28.8] — 2026-09-09
 
 ### Fixed
