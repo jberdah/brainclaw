@@ -316,6 +316,19 @@ describe('memory-git', () => {
       assert.equal(fs.readFileSync(inStore('.gitignore'), 'utf-8'), '*.tmp\n*.lock\n');
     });
 
+    it('runs once when .git is a file naming the repo (submodule, separate git dir)', () => {
+      git(['init', '--quiet', '--separate-git-dir', path.join(workspace.dir, 'store.git')]);
+      git(['config', 'user.name', 'brainclaw']);
+      git(['config', 'user.email', 'brainclaw@local']);
+      writeDerived('v1');
+      saveDecision('dec_first');
+      assert.equal(tracked().has('audit.log'), false);
+
+      fs.writeFileSync(inStore('.gitignore'), '*.tmp\n*.lock\n');
+      saveDecision('dec_later');
+      assert.equal(fs.readFileSync(inStore('.gitignore'), 'utf-8'), '*.tmp\n*.lock\n');
+    });
+
     it('keeps the first rule of a .gitignore that starts with a BOM', () => {
       initLegacyRepo('\uFEFFsecret.txt\n');
       fs.writeFileSync(inStore('secret.txt'), 'x');

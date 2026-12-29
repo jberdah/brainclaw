@@ -65,7 +65,7 @@ const UNVERSIONED_PATTERNS = [
   '/recovery-backups/',
 ] as const;
 
-/** Lives in .git/, so testing it costs one stat and it is never versioned. */
+/** Lives in the git directory, so testing it costs a stat or two and it is never versioned. */
 const UNVERSIONED_MARKER = 'brainclaw-unversioned-v1';
 
 /**
@@ -74,6 +74,13 @@ const UNVERSIONED_MARKER = 'brainclaw-unversioned-v1';
 export function hasMemoryRepo(cwd?: string): boolean {
   const gitDir = path.join(memoryDir(cwd), GIT_DIR_NAME);
   return fs.existsSync(gitDir);
+}
+
+/** The real git directory: in a submodule or a separate-git-dir repo, .git is a file naming it. */
+function resolveGitDir(dir: string): string {
+  const dotGit = path.join(dir, GIT_DIR_NAME);
+  if (fs.statSync(dotGit).isDirectory()) return dotGit;
+  return path.resolve(dir, fs.readFileSync(dotGit, 'utf-8').replace(/^gitdir:/, '').trim());
 }
 
 /**
@@ -118,12 +125,12 @@ export function initMemoryRepo(cwd?: string): boolean {
  * Never throws: on failure the store simply keeps versioning what it did before.
  */
 function stopVersioningDerivedData(dir: string): void {
-  const gitDir = path.join(dir, GIT_DIR_NAME);
-  const marker = path.join(gitDir, UNVERSIONED_MARKER);
-  if (fs.existsSync(marker)) return;
-  // Another git process holds the index (or left it locked): `git rm` would fail.
-  if (fs.existsSync(path.join(gitDir, 'index.lock'))) return;
   try {
+    const gitDir = resolveGitDir(dir);
+    const marker = path.join(gitDir, UNVERSIONED_MARKER);
+    if (fs.existsSync(marker)) return;
+    // Another git process holds the index (or left it locked): `git rm` would fail.
+    if (fs.existsSync(path.join(gitDir, 'index.lock'))) return;
     const gitignore = path.join(dir, '.gitignore');
     // Git skips a BOM at the start of the file only: behind the new lines it
     // would become part of the user's first rule.
