@@ -715,7 +715,8 @@ export function handleBclawMove(payload: McpToolExecutionPayload, _ctx: McpWrite
  * Resolve who reviews a proposal of the project at `targetCwd`, and require the
  * trust `brainclaw accept` requires. The server must know the caller by itself:
  * a refused agent could otherwise review by naming the curator, in the call or
- * when it starts its session. For another project, the caller is named by
+ * when it starts its session, and a curator, who may write under another name
+ * elsewhere, reviews under its own. For another project, the caller is named by
  * its own project and judged by the trust that name has in the target: resolved
  * in the target directly, a caller nobody knows would become the only identity
  * registered there, usually the human who created it.
@@ -727,7 +728,8 @@ function resolveReviewer(
   sessionId?: string,
 ): ReturnType<typeof ensureTrust> {
   const fields = { nameField: 'agent', idField: 'agentId' };
-  if (!resolveConnectionPrincipal(cwd, sessionId)) {
+  const principal = resolveConnectionPrincipal(cwd, sessionId);
+  if (!principal) {
     return {
       error: {
         kind: 'identity_error',
@@ -736,10 +738,18 @@ function resolveReviewer(
       },
     };
   }
-  if (path.resolve(targetCwd) === path.resolve(cwd)) return ensureTrust(args, fields, 'trusted', cwd, sessionId);
   const caller = resolveMutationIdentity(args, fields, cwd, sessionId);
   if ('error' in caller) return caller;
   const name = caller.identity.agent_name;
+  if (caller.identity.agent_id !== principal.agent_id) {
+    return {
+      error: {
+        kind: 'identity_error',
+        message: `the server knows this connection as '${principal.agent_name}', which cannot review under the name '${name}'. Omit the identity arguments.`,
+      },
+    };
+  }
+  if (path.resolve(targetCwd) === path.resolve(cwd)) return ensureTrust(args, fields, 'trusted', cwd, sessionId);
   if (!findAgentIdentityByName(name, targetCwd)) {
     return { error: { kind: 'trust_error', message: `Agent '${name}' is not registered in that project.` } };
   }

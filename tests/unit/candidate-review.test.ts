@@ -124,6 +124,24 @@ describe('bclaw_transition reviews a candidate', () => {
     assert.deepEqual(snapshot(workspace.dir), before);
   });
 
+  it('a curator reviews under its own name only', async () => {
+    workspace.registerAgent('codex');
+    setAgentTrustLevel('codex', 'curator', workspace.dir);
+    const id = propose(workspace.dir);
+    process.env.BRAINCLAW_AGENT = process.env.BRAINCLAW_AGENT_NAME = 'codex';
+    delete process.env.BRAINCLAW_AGENT_ID;
+    const before = snapshot(workspace.dir);
+
+    for (const to of ['accepted', 'rejected']) {
+      const refused = await review(workspace.dir, { id, to, agent: 'alice' });
+      assert.equal(refused.data.error?.kind, 'identity_error', refused.text);
+      assert.match(refused.text, /knows this connection as 'codex'/);
+    }
+    assert.deepEqual(snapshot(workspace.dir), before);
+
+    assert.equal((await review(workspace.dir, { id, to: 'accepted' })).data.actor, 'codex');
+  });
+
   it('does not send a contributor to a reviewer for a proposal nobody can review', async () => {
     workspace.registerAgent('codex');
     const accepted = propose(workspace.dir);
