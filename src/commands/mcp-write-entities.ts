@@ -91,12 +91,14 @@ function refuseEntityProjectDivergence(
 ): McpToolResponse | undefined {
   if (requestedProject === undefined || !id || !isLocatableId(id)) return undefined;
   if (!LOCATABLE_FOR_DIVERGENCE.has(entity)) return undefined;
-  const located = locateEntity(entity as LocatableEntity, id, cwd);
-  const target = path.resolve(targetCwd);
+  // An agreement is never refused, so the named project is asked first and directly:
+  // it can be reachable by name without being a candidate of the caller's store, and
+  // a copy of the record elsewhere must not then read as "not in the project you named".
+  if (locateEntity(entity as LocatableEntity, id, targetCwd, { candidates: [targetCwd] }).status === 'found') return undefined;
   // Only fires when the entity was found SOMEWHERE ELSE: a genuine not-found stays a
-  // not-found, and an agreement is never refused.
+  // not-found.
+  const located = locateEntity(entity as LocatableEntity, id, cwd);
   if (located.matches.length === 0) return undefined;
-  if (located.matches.some((m) => path.resolve(m.cwd) === target)) return undefined;
   return createToolErrorResponse(
     'validation_error',
     `${entity} '${id}' does not live in project '${String(requestedProject)}' — it exists in `
