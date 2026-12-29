@@ -1791,7 +1791,7 @@ export function runDoctor(options: DoctorOptions = {}): void {
   // Until 1.28.8, bclaw_transition archived an accepted proposal without promoting it.
   const unpromoted = accepted.filter((c) => c.status === 'pending');
   if (unpromoted.length > 0) {
-    const message = `${unpromoted.length} accepted candidate(s) never reached memory: ${unpromoted.map((c) => `${c.id} (${c.type})`).join(', ')}. For each, run \`brainclaw accept <id>\` to promote it or \`brainclaw reject <id>\` to drop it.`;
+    const message = `${unpromoted.length} accepted candidate(s) never reached memory: ${unpromoted.map((c) => `${c.id} (${c.type})`).join(', ')}. For each, run \`brainclaw accept <id> --by <reviewer>\` to promote it or \`brainclaw reject <id> --by <reviewer>\` to drop it.`;
     checks.push({
       name: 'unpromoted_candidates',
       status: 'warn',
@@ -1801,7 +1801,7 @@ export function runDoctor(options: DoctorOptions = {}): void {
         type: c.type,
         created_at: c.created_at,
         text: truncateDoctorSnippet(c.text),
-        suggested_action: `brainclaw accept ${c.id}`,
+        suggested_action: `brainclaw accept ${c.id} --by <reviewer>`,
       })),
     });
     if (!options.json) {

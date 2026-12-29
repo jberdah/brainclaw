@@ -785,7 +785,7 @@ Accept a candidate and promote it to shared memory. The reviewer needs trust lev
 brainclaw accept cnd_001 --by curator-a
 ```
 
-It also promotes a candidate that was archived as accepted without reaching memory, which `bclaw_transition` did up to 1.28.8. `brainclaw doctor` lists them under `unpromoted_candidates`; `brainclaw reject <id>` drops one instead.
+It also promotes a candidate that was archived as accepted without reaching memory, which `bclaw_transition` did up to 1.28.8. `brainclaw doctor` lists them under `unpromoted_candidates`; `brainclaw reject <id> --by <name>` drops one instead.
 
 ### `brainclaw reject <id>`
 

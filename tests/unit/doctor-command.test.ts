@@ -343,8 +343,8 @@ describe('commands/doctor', () => {
     assert.deepEqual(
       check.details.map((d: { id: string; type: string; suggested_action: string }) => [d.id, d.type, d.suggested_action]).sort(),
       [
-        ['cnd_unpromoted_one', 'trap', 'brainclaw accept cnd_unpromoted_one'],
-        ['cnd_unpromoted_two', 'decision', 'brainclaw accept cnd_unpromoted_two'],
+        ['cnd_unpromoted_one', 'trap', 'brainclaw accept cnd_unpromoted_one --by <reviewer>'],
+        ['cnd_unpromoted_two', 'decision', 'brainclaw accept cnd_unpromoted_two --by <reviewer>'],
       ],
     );
     assert.deepEqual(
@@ -353,7 +353,7 @@ describe('commands/doctor', () => {
     );
 
     const text = captureConsole(() => runDoctor({ cwd: workspace.dir }));
-    assert.ok(text.warns.some((line) => line.includes('brainclaw accept <id>') && line.includes('cnd_unpromoted_one (trap)')));
+    assert.ok(text.warns.some((line) => line.includes('brainclaw accept <id> --by <reviewer>') && line.includes('cnd_unpromoted_one (trap)')));
   });
 
   it('ignores agent-runtime protocol events in incomplete runtime session warnings', () => {

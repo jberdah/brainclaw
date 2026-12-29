@@ -303,7 +303,7 @@ Notes:
 
 Up to 1.28.8, `to="accepted"` archived the proposal without promoting it.
 `brainclaw doctor` lists the proposals left in that state; `brainclaw accept
-<id>` promotes them.
+<id> --by <reviewer>` promotes them.
 
 #### Cross-project access (pln#359)
 

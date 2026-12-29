@@ -1277,7 +1277,7 @@ export function transitionEntity(
         // This layer could only archive the proposal, which would lose it:
         // accepting also promotes it to memory (commands/accept.ts).
         throw new Error(
-          `Candidate '${id}' must be promoted to memory, not only marked accepted. Run \`brainclaw accept ${id}\`.`,
+          `Candidate '${id}' must be promoted to memory, not only marked accepted. Run \`brainclaw accept ${id} --by <reviewer>\`.`,
         );
       }
       // No resolved_at: closing a stale proposal says nothing against its author,
