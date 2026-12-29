@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveCrossProjectLinks, resolveProjectCwd } from '../core/cross-project.js';
-import { buildContext, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
+import { buildContext, fitToBudget, isLinkedToTarget, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
 import { ageStaleWarnings, ageWorkflowHints, loadServeRegistry } from '../core/hint-aging.js';
 import { loadHygienePolicy } from '../core/hygiene-policy.js';
 import { sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../core/assignment-sweeper.js';
@@ -1379,14 +1379,14 @@ const SCOPE_MEMORY_PER_KIND = 3;
 const SCOPE_MEMORY_TEXT_LIMIT = 160;
 
 /**
- * What memory says about the scope, one line per item, closest first. An item that does
- * not name the scope is never served to fill a place.
+ * What memory says about the scope, one line per item, those linked to it by path first. An
+ * item that does not name the scope is never served to fill a place.
  */
 function scopeMemory(items: ContextItem[], target: string, project?: string) {
   const tied = items.filter((item) => isTiedToTarget(item) && SCOPE_MEMORY_KINDS.includes(item.section));
   const shown = SCOPE_MEMORY_KINDS
     .flatMap((kind) => tied.filter((item) => item.section === kind).slice(0, SCOPE_MEMORY_PER_KIND))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => Number(isLinkedToTarget(b)) - Number(isLinkedToTarget(a)) || b.score - a.score);
   const routed = project ? { project } : {};
   const more: ContextOmission[] = tied.length > shown.length
     ? [{
@@ -1846,8 +1846,6 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           agent: sessionResult.agent,
           cwd: targetCwd,
           sinceSession,
-          // ~4 chars/token: relevance-ranked fill up to the caller's budget.
-          maxChars: workReq.budget_tokens ? workReq.budget_tokens * 4 : undefined,
           // The compact answer picks from the whole ranking what names the scope.
           maxItems: useCompact ? Number.MAX_SAFE_INTEGER : undefined,
         });
@@ -2152,11 +2150,20 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       }
       if (warnings.length > 0) summaryParts.push(warnings.map((w) => `⚠ ${w}`).join('\n'));
 
+      const respond = (result: unknown): McpToolResponse => toolResponse({
+        content: [{ type: 'text', text: summaryParts.join('\n') }],
+        structuredContent: { ...facadeResponse, result },
+      });
+      // ~4 chars/token, for the whole response.
+      const served = workReq.budget_tokens && contextResult
+        ? fitToBudget(resultPayload as object, workReq.budget_tokens * 4, (result) => JSON.stringify(respond(result)).length, {
+          path: contextResult.target,
+          project: workReq.project,
+        })
+        : resultPayload;
+
       return {
-        response: toolResponse({
-          content: [{ type: 'text', text: summaryParts.join('\n') }],
-          structuredContent: facadeResponse as unknown as Record<string, unknown>,
-        }),
+        response: respond(served),
         nextConnectionSessionId: explicitSessionIdFromEnv() ? undefined : sessionResult.session_id,
       };
     }

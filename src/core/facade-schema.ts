@@ -28,10 +28,8 @@ export const WorkRequestSchema = z.object({
   project: z.string().optional(),
   compact: z.boolean().optional().default(true),
   /**
-   * Approximate token budget for the context payload (agent-ux, pln#542).
-   * Relevance-ranked fill: the highest-scoring items are kept until the
-   * budget is reached (~4 chars/token heuristic). Applies to both compact
-   * and full payloads.
+   * Approximate token budget for the whole response (agent-ux, pln#542),
+   * ~4 chars/token, compact or full. `omitted` says what left to fit it.
    */
   budget_tokens: z.number().int().positive().optional(),
 });

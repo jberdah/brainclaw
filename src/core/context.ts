@@ -44,7 +44,9 @@ export interface ContextOptions {
   includePending?: boolean;
   profile?: 'dev' | 'dense' | 'openclaw' | 'ops' | 'research' | 'compact' | 'copilot' | 'quick' | 'briefing' | 'claude-desktop';
   maxItems?: number;
+  /** Budget of the whole answer, as measured by `sizeOf` (its JSON by default). */
   maxChars?: number;
+  sizeOf?: (result: ContextResult) => number;
   digest?: boolean;
   bootstrap?: boolean;
   refreshBootstrap?: boolean;
@@ -66,6 +68,8 @@ function verificationStatus(item: { verification?: { outcome: 'pass' | 'fail'; v
 export interface ContextItem {
   id: string;
   short_label?: string;
+  /** Only the start of the text is given: `bclaw_get` returns it all. */
+  text_truncated?: boolean;
   section: 'plan' | 'constraint' | 'decision' | 'trap' | 'handoff' | 'candidate' | 'runtime' | 'cross_project';
   text: string;
   tags: string[];
@@ -233,7 +237,6 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   const profile = options.profile ?? currentAgentIdentity?.context_profile ?? config.profile ?? 'dev';
   const profileMaxItems: Record<string, number> = { dense: 20, compact: 6, copilot: 5, quick: 3, briefing: 5, 'claude-desktop': 8 };
   const maxItems = options.maxItems ?? profileMaxItems[profile] ?? 8;
-  const maxChars = options.maxChars && options.maxChars > 0 ? options.maxChars : undefined;
   // Instructions will be resolved after parent-store merge below (line ~460)
   const rankingLookup = buildReputationRankingLookup(contextCwd);
 
@@ -643,9 +646,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   const scored = items
     .filter(item => item.score >= 0)
     .sort((a, b) => b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id));
-  const ranked = scored.filter((item) => item.section !== 'plan').slice(0, maxItems);
-
-  const selected = maxChars ? applyCharBudget(ranked, maxChars) : ranked;
+  const selected = scored.filter((item) => item.section !== 'plan').slice(0, maxItems);
   const resumeSummary = buildCurrentAgentResumeSummary(contextCwd);
   const scopedActivity = buildScopedActivity({
     target,
@@ -654,9 +655,8 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     runtimeNotes,
     pendingCandidates,
   });
-  // Density reflects what the store HAS, not what the char budget keeps:
-  // classify pre-budget so a tight budget_tokens on a rich store never
-  // misreads as 'low' and triggers a bootstrap re-scan (pln#542 interaction).
+  // Density reflects what the store HAS, not what the char budget keeps: a tight
+  // budget on a rich store must never trigger a bootstrap re-scan (pln#542).
   const memoryDensity = classifyMemoryDensity(Math.min(scored.length, maxItems));
   const bootstrapEnabled = options.bootstrap !== false;
   const testMode = process.env.BRAINCLAW_TEST_MODE === '1';
@@ -935,7 +935,9 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     result.digest = buildContextDigest(result);
   }
 
-  return result;
+  return options.maxChars && options.maxChars > 0
+    ? fitToBudget(result, options.maxChars, options.sizeOf ?? ((served) => JSON.stringify(served).length), { path: target, ...via })
+    : result;
 }
 
 export function renderContextMarkdown(result: ContextResult, explain: boolean = false): string {
@@ -2081,28 +2083,108 @@ function uniqueReasons(reasons: string[]): string[] {
   return [...new Set(reasons)];
 }
 
-function estimateItemChars(item: ContextItem): number {
-  const tagsLen = item.tags.join(', ').length;
-  const reasonsLen = item.reasons.join(', ').length;
-  const extraLen = item.extra?.length ?? 0;
-  return item.text.length + tagsLen + reasonsLen + extraLen + 32;
+/** One of the paths of the item is, contains or sits inside the target. */
+export function isLinkedToTarget({ reasons }: Pick<ContextItem, 'reasons'>): boolean {
+  return reasons.some((reason) => reason.startsWith('path match'));
 }
 
-function applyCharBudget(items: ContextItem[], maxChars: number): ContextItem[] {
-  let used = 0;
-  const selected: ContextItem[] = [];
+/** What an answer can do without, the first to leave first. */
+const OPTIONAL_SECTIONS = [
+  'memory_lifecycle', 'workflow_hints', 'estimation_calibration', 'stale_warnings', 'derived_signals', 'scoped_activity',
+  'agent_tooling', 'execution_context', 'project_vision', 'resume_summary', 'cross_project_items',
+] as const;
+const SHORT_TEXT = 300;
 
-  for (const item of items) {
-    const itemChars = estimateItemChars(item);
-    if (selected.length > 0 && used + itemChars > maxChars) {
-      break;
-    }
+type ServedItem = Pick<ContextItem, 'id' | 'text' | 'text_truncated'> & { section?: string; kind?: string; reasons?: string[] };
+type BudgetedAnswer = Partial<Omit<ContextResult, 'selected'>> & { selected?: ServedItem[]; scope_memory?: ServedItem[] };
 
-    selected.push(item);
-    used += itemChars;
+/**
+ * Makes a whole answer fit `maxChars`, as measured by `sizeOf`. What leaves, in order: the
+ * end of long texts, the optional sections, the items not linked to the target by path, the
+ * plans and the open work, then the linked items and the constraints. Instructions, warnings
+ * and the best item always stay. `omitted` says what left and how to read it.
+ */
+export function fitToBudget<T extends object>(
+  answer: T,
+  maxChars: number,
+  sizeOf: (answer: T) => number,
+  scope: { path?: string; project?: string } = {},
+): T {
+  const full = answer as BudgetedAnswer;
+  const list = full.scope_memory ? 'scope_memory' : 'selected';
+  const items = full[list] ?? [];
+  // The items of scope_memory all name the scope and carry no reasons: their order decides.
+  const closeness = ({ section, kind, reasons }: ServedItem): number => {
+    if ((section ?? kind) === 'constraint') return 2;
+    return !reasons || isLinkedToTarget({ reasons }) ? 1 : 0;
+  };
+  const lastFirst = [...items].reverse().sort((a, b) => closeness(a) - closeness(b));
+  const isLong = ({ text }: ServedItem): boolean => text.length > SHORT_TEXT;
+
+  type Cut = (draft: BudgetedAnswer) => void;
+  const editItem = (target: ServedItem, edited: (item: ServedItem) => ServedItem[]): Cut => (draft) => {
+    draft[list] = draft[list]?.flatMap((item) => (item.id === target.id ? edited(item) : [item]));
+  };
+  const shorten = (target: ServedItem): Cut =>
+    editItem(target, (item) => [{ ...item, text: `${item.text.slice(0, SHORT_TEXT)}…`, text_truncated: true }]);
+  const drop = (target: ServedItem): Cut => editItem(target, () => []);
+  const leave = (key: keyof BudgetedAnswer): Cut => (draft) => {
+    Object.assign(draft, { [key]: Array.isArray(draft[key]) ? [] : undefined });
+  };
+  const editChanges = (edited: (changes: NonNullable<ContextDiffResult['changed_items']>) => typeof changes): Cut => (draft) => {
+    draft.context_diff &&= { ...draft.context_diff, changed_items: edited(draft.context_diff.changed_items ?? []) };
+  };
+
+  const others = lastFirst.filter((item) => closeness(item) === 0);
+  const linked = lastFirst.filter((item) => closeness(item) > 0);
+  const best = lastFirst.at(-1);
+  const changes = full.context_diff?.changed_items ?? [];
+  const cuts: Cut[] = [
+    ...others.filter(isLong).map(shorten),
+    editChanges((items) => items.map((item) => ({ ...item, text: item.text.slice(0, 120) }))),
+    ...OPTIONAL_SECTIONS.map(leave),
+    ...others.filter((item) => item !== best).map(drop),
+    ...linked.filter(isLong).map(shorten),
+    ...changes.map(() => editChanges((items) => items.slice(0, -1))),
+    ...(['plan_summary', 'open_work'] as const).map(leave),
+    ...linked.filter((item) => item !== best).map(drop),
+  ];
+
+  const build = (count: number): T => {
+    const draft = { ...full };
+    for (const cut of cuts.slice(0, count)) cut(draft);
+    const sections = [...OPTIONAL_SECTIONS, 'plan_summary' as const, 'open_work' as const]
+      .filter((key) => JSON.stringify(full[key]) !== JSON.stringify(draft[key]));
+    const project = scope.project ? { project: scope.project } : {};
+    const again = { tool: 'bclaw_context', args: { kind: 'memory', ...(scope.path ? { path: scope.path } : {}), ...project } };
+    draft.omitted = [
+      ...(full.omitted ?? []),
+      { what: `sections over budget (${sections.join(', ')})`, count: sections.length, via: again },
+      { what: 'items over budget', count: items.length - (draft[list]?.length ?? 0), via: again },
+      {
+        what: 'texts cut short (text_truncated)',
+        count: draft[list]?.filter((item) => item.text_truncated).length ?? 0,
+        via: { tool: 'bclaw_get', args: { entity: '<section>', id: '<id>', ...project } },
+      },
+      {
+        what: 'changed items over budget',
+        count: changes.length - (draft.context_diff?.changed_items?.length ?? 0),
+        via: { tool: 'bclaw_find', args: { entity: '<section>', ...project } },
+      },
+    ].filter(({ count: left }) => left > 0);
+    if (draft.digest) draft.digest = buildContextDigest(draft as ContextResult);
+    return draft as T;
+  };
+
+  if (sizeOf(answer) <= maxChars) return answer;
+  let fewest = 1;
+  let most = cuts.length;
+  while (fewest < most) {
+    const middle = Math.floor((fewest + most) / 2);
+    if (sizeOf(build(middle)) <= maxChars) most = middle;
+    else fewest = middle + 1;
   }
-
-  return selected;
+  return build(most);
 }
 
 // --- Claim conflict detection ---

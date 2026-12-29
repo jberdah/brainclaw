@@ -51,6 +51,7 @@ export function runContext(options: ContextCommandOptions = {}): void {
     profile: options.profile,
     maxItems: options.maxItems,
     maxChars: options.maxChars,
+    sizeOf: (served) => renderResult(served, options).length,
     digest: options.digest,
     bootstrap: options.bootstrap,
     refreshBootstrap: options.refreshBootstrap,
@@ -58,16 +59,17 @@ export function runContext(options: ContextCommandOptions = {}): void {
     cwd,
   });
 
-  if (options.json) {
-    console.log(JSON.stringify(result, null, 2));
-  } else if (options.template) {
-    const compact = options.compactTemplate || result.profile === 'openclaw';
-    console.log(renderContextPromptTemplate(result, compact));
-  } else {
-    console.log(renderContextMarkdown(result, options.explain));
-  }
+  console.log(renderResult(result, options));
 
   writeLastContextMarker(result, options, contextCwd);
+}
+
+function renderResult(result: ReturnType<typeof buildContext>, options: ContextCommandOptions): string {
+  if (options.json) return JSON.stringify(result, null, 2);
+  if (options.template) {
+    return renderContextPromptTemplate(result, options.compactTemplate || result.profile === 'openclaw');
+  }
+  return renderContextMarkdown(result, options.explain);
 }
 
 function writeLastContextMarker(result: ReturnType<typeof buildContext>, options: ContextCommandOptions, cwd?: string): void {

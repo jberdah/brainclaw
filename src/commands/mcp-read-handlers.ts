@@ -14,7 +14,7 @@ import { applyBootstrapImport, renderBootstrapInterview, renderBootstrapSummary,
 import { buildAgentToolingContext, renderAgentToolingSummary } from '../core/agent-context.js';
 import { buildCoordinationSnapshot, buildCrossProjectSnapshot } from '../core/coordination.js';
 import { scanDescendantPlans } from './list-plans.js';
-import { buildContext } from '../core/context.js';
+import { buildContext, fitToBudget, type ContextResult } from '../core/context.js';
 import { buildExecutionContext, renderExecutionContextSummary } from '../core/execution-context.js';
 import { checkBrainclawInstallableUpdate, renderBrainclawInstallableUpdateNotice } from '../core/brainclaw-version.js';
 import { loadConfig } from '../core/config.js';
@@ -228,9 +228,10 @@ function dispatchReadTool(
   const { cwd, activeSource, resolvedProject, projectRoutingApplied } = ctx;
 
   if (name === 'bclaw_get_context') {
-    // pln#542: budget_tokens caps the relevance-ranked fill (~4 chars/token).
+    // pln#542: budget_tokens caps the whole response (~4 chars/token).
     // Explicit maxChars wins when both are given.
     const budgetTokens = typeof args.budget_tokens === 'number' && args.budget_tokens > 0 ? args.budget_tokens : undefined;
+    const maxChars = (args.maxChars as number | undefined) ?? (budgetTokens ? budgetTokens * 4 : undefined);
     const result = buildContext({
       target: args.path as string | undefined,
       // Inside dispatch the name is never 'bclaw_switch', so the raw project
@@ -243,7 +244,6 @@ function dispatchReadTool(
       profile: args.profile as 'dev' | 'dense' | 'openclaw' | 'ops' | 'research' | 'compact' | 'copilot' | 'quick' | undefined,
       includePending: args.includePending as boolean | undefined,
       maxItems: args.maxItems as number | undefined,
-      maxChars: (args.maxChars as number | undefined) ?? (budgetTokens ? budgetTokens * 4 : undefined),
       digest: args.digest as boolean | undefined,
       sinceSession: args.since_session as string | undefined,
       bootstrap: args.bootstrap as boolean | undefined,
@@ -255,16 +255,9 @@ function dispatchReadTool(
     const capabilities = listCapabilities(cwd);
     const tools = listRegistryTools(cwd);
 
-    const format = normaliseFormat(args.format);
-    const content = renderContextForMcp(result, format, {
-      explain: args.explain as boolean | undefined,
-      compactTemplate: args.compactTemplate as boolean | undefined,
-    });
-
     // Add metadata discovery section to content
-    let enrichedContent = content;
+    const suggestions: string[] = [];
     if (capabilities.length > 0 || tools.length > 0) {
-      const suggestions: string[] = [];
       if (capabilities.length > 0) {
         suggestions.push(`\n## Available Capabilities (${capabilities.length})`);
         capabilities.slice(0, 5).forEach((cap) => {
@@ -284,7 +277,6 @@ function dispatchReadTool(
         }
       }
       suggestions.push('\n💡 Tip: Use bclaw_get_capabilities, bclaw_list_tools, or bclaw_search_tools for detailed discovery');
-      enrichedContent = content + suggestions.join('\n');
     }
 
     // Unseen-event notifications. When buildContext already computed the
@@ -311,10 +303,17 @@ function dispatchReadTool(
       ? Object.values(actionableNotifications).reduce((sum, count) => sum + count, 0)
       : 0;
 
-    return {
-      content: [{ type: 'text', text: enrichedContent || 'No relevant memory found.' }],
+    const format = normaliseFormat(args.format);
+    const respond = (served: ContextResult): McpToolResponse => ({
+      content: [{
+        type: 'text',
+        text: renderContextForMcp(served, format, {
+          explain: args.explain as boolean | undefined,
+          compactTemplate: args.compactTemplate as boolean | undefined,
+        }) + suggestions.join('\n') || 'No relevant memory found.',
+      }],
       structuredContent: {
-        ...result,
+        ...served,
         available_capabilities: capabilities.map((cap) => ({
           id: cap.id,
           name: cap.name,
@@ -334,7 +333,10 @@ function dispatchReadTool(
           unseen_event_count: unseenEventCount,
         } : {}),
       },
-    };
+    });
+    return respond(maxChars && maxChars > 0
+      ? fitToBudget(result, maxChars, (served) => JSON.stringify(respond(served)).length, { path: result.target, project: args.project as string | undefined })
+      : result);
   }
 
   if (name === 'bclaw_read_handoff') {

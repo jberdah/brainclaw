@@ -48,3 +48,4 @@ Current version: `1.2`
 - `agent_tooling` inventories local capabilities and constraints; it does not imply project decisions.
 - `selected` ranks knowledge and signals. Open plans are listed apart in `plan_summary` (at most 5: the plans you work on first, then those naming the target).
 - `omitted` says what was left out: `{ what, count, via }`, where `via` is the exact call that returns it.
+- A budget (`budget_tokens`, `maxChars`, `--max-chars`) covers the whole response. The end of long texts leaves first (`text_truncated`), then the optional sections, the items not linked to the target by path, the plans and open work, and last the linked items and the constraints. Instructions, warnings and the best item always stay, so a very small budget can be exceeded.
