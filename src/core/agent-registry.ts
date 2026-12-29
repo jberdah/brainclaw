@@ -130,7 +130,7 @@ function mergeCapabilities(existing: string[], next: string[]): string[] {
   return normalizeCapabilities([...existing, ...next]);
 }
 
-function resolveEnvAgentName(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function resolveEnvAgentName(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const value = env.BRAINCLAW_AGENT?.trim() || env.OPENCLAW_AGENT?.trim();
   return value && value.length > 0 ? value : undefined;
 }
@@ -744,7 +744,9 @@ export function resolveCurrentAgentName(_cwd?: string, _homeDir?: string): strin
  * `user` tells readers that a human stands behind the record, so it needs
  * evidence: an identity registered as human, or the OS account itself — the
  * name resolveCurrentAgentName() falls back to when no agent is detected.
- * Everything else, an unidentified writer included, is recorded as `agent`.
+ * Everything else, an unidentified writer included, is recorded as `agent`, and
+ * so is a known agent whatever its registered kind: setup used to register the
+ * agent that ran it as human.
  *
  * Pass the WRITER, not the author named in the payload: the author is content
  * the writer chose.
@@ -755,10 +757,11 @@ export function writerProvenance(
 ): Provenance {
   const identity = (writer.id ? findAgentIdentityById(writer.id, cwd) : undefined)
     ?? (writer.name ? findAgentIdentityByName(writer.name, cwd) : undefined);
-  const isHuman = identity && identity.kind !== 'unknown'
+  const name = identity?.agent_name ?? writer.name;
+  const isHuman = name !== undefined && !isKnownAgent(name) && (identity && identity.kind !== 'unknown'
     ? identity.kind === 'human'
-    : writer.name !== undefined && writer.name === (process.env.USER ?? process.env.USERNAME);
-  if (isHuman) return { kind: 'user', author: identity?.agent_name ?? writer.name };
+    : writer.name === (process.env.USER ?? process.env.USERNAME));
+  if (isHuman) return { kind: 'user', author: name };
   const agentId = identity?.agent_id ?? writer.id;
   return {
     kind: 'agent',

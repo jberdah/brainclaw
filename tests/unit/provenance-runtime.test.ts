@@ -16,6 +16,7 @@ import { startSession } from '../../src/commands/session-start.js';
 import { runTrap } from '../../src/commands/trap.js';
 import {
   findAgentIdentityByName,
+  registerAgentIdentity,
   removeAgentIdentity,
   setAgentTrustLevel,
 } from '../../src/core/agent-registry.js';
@@ -358,5 +359,12 @@ describe('provenance names the writer on every write surface', () => {
       const trap = createdBy('trap', () => runReflect('typed by hand', { cwd: workspace.dir, type: 'trap' }));
       assert.deepEqual(provenanceOf('trap', trap), { kind: 'user', author: 'alice' });
     });
+  });
+
+  it('a known agent that an older setup registered as human is still an agent', async () => {
+    agentId = registerAgentIdentity({ agentName: 'codex', kind: 'human', cwd: workspace.dir }).agent_id;
+    actAs('codex');
+    assertAgent('decision', (await mcp('bclaw_create', { entity: 'decision', data: { text: 'after an old setup' } })).id);
+    assertAgent('trap', createdBy('trap', () => runTrap('after an old setup', { cwd: workspace.dir })));
   });
 });

@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { createTestWorkspace, type TestWorkspace, sanitizedProcessEnv } from '../helpers/workspace.js';
 import { registerAgentIdentity, listAgentIdentities } from '../../src/core/agent-registry.js';
 import { runInit } from '../../src/commands/init.js';
+import { initReposAndConfigureAgents } from '../../src/commands/setup.js';
 
 describe('init first-agent curator', () => {
   describe('registerAgentIdentity — no trust downgrade', () => {
@@ -52,6 +53,35 @@ describe('init first-agent curator', () => {
       } finally {
         process.chdir(prev);
         fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    // `brainclaw setup` and the MCP bclaw_setup tool initialise repositories
+    // through this function, without registering the detected agent separately.
+    it('setup registers the agent the environment names as an agent, the OS account as a human', async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-init-setup-'));
+      const keys = ['BRAINCLAW_AGENT', 'OPENCLAW_AGENT', 'USERNAME', 'USER', 'BRAINCLAW_TEST_MODE'] as const;
+      const saved = keys.map((key) => [key, process.env[key]] as const);
+      try {
+        for (const [key, name, kind] of [
+          ['BRAINCLAW_AGENT', 'codex', 'agent'],
+          ['OPENCLAW_AGENT', 'in-house-agent', 'agent'],
+          ['USERNAME', 'os-account', 'human'],
+        ] as const) {
+          for (const other of keys) delete process.env[other];
+          process.env[key] = name;
+          process.env.BRAINCLAW_TEST_MODE = '1'; // no scan of the AI applications of this machine
+          const repo = path.join(root, name);
+          fs.mkdirSync(repo);
+          await initReposAndConfigureAgents([{ path: repo, name, alreadyInitialised: false }], []);
+          assert.deepEqual(listAgentIdentities(repo).map((a) => [a.agent_name, a.kind]), [[name, kind]]);
+        }
+      } finally {
+        for (const [key, value] of saved) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
