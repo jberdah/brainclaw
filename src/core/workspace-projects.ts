@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadGlobalRegistry, scanProject, type RegisteredProject } from './global-registry.js';
+import { loadGlobalRegistry, readProjectIdentity, type ProjectIdentity, type RegisteredProject } from './global-registry.js';
 import type { Config } from './schema.js';
 
 const SKIP_DIRS = new Set([
@@ -106,9 +106,9 @@ export function summarizeWorkspaceProjects(cwd: string, config: Pick<Config, 'pr
 export function scanNestedBrainclawProjectsDetailed(
   rootDir: string,
   maxDepth = 6,
-): { projects: RegisteredProject[]; truncated: boolean } {
+): { projects: ProjectIdentity[]; truncated: boolean } {
   const resolvedRoot = path.resolve(rootDir);
-  const results = new Map<string, RegisteredProject>();
+  const results = new Map<string, ProjectIdentity>();
   let truncated = false;
 
   function walk(dir: string, depth: number): void {
@@ -131,7 +131,7 @@ export function scanNestedBrainclawProjectsDetailed(
       if (entry.name.startsWith('.') && entry.name !== '.brainclaw') continue;
 
       const childDir = path.join(dir, entry.name);
-      const maybeProject = scanProject(childDir);
+      const maybeProject = readProjectIdentity(childDir);
       if (maybeProject) {
         results.set(path.resolve(maybeProject.path), maybeProject);
       }
@@ -147,7 +147,7 @@ export function scanNestedBrainclawProjectsDetailed(
 }
 
 /** Backward-compatible projection: the projects only, for every existing caller. */
-export function scanNestedBrainclawProjects(rootDir: string, maxDepth = 6): RegisteredProject[] {
+export function scanNestedBrainclawProjects(rootDir: string, maxDepth = 6): ProjectIdentity[] {
   return scanNestedBrainclawProjectsDetailed(rootDir, maxDepth).projects;
 }
 

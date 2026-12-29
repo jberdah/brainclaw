@@ -463,7 +463,10 @@ function findOutermostWorkspaceRoot(startDir: string): string | undefined {
   const home = process.env.HOME || process.env.USERPROFILE || root;
   let outermost: string | undefined;
 
-  while (dir !== root && dir !== home) {
+  // Compared as paths, not as strings: an editor can start us with a lower-case
+  // drive letter and HOME can end with a separator. A missed match goes past home
+  // and makes the user-level store the workspace, so --list walks the whole profile.
+  while (dir !== root && path.relative(home, dir) !== '') {
     if (memoryExists(dir)) {
       outermost = dir; // keep going — we want the outermost
     }

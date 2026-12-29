@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { loadState } from '../core/state.js';
 import { memoryExists } from '../core/io.js';
-import { resolveStoreChain } from '../core/store-resolution.js';
+import { isUserLevelHome, resolveStoreChain } from '../core/store-resolution.js';
 import type { PlanItem, PlanStatus, PlanType } from '../core/schema.js';
 import { scanNestedBrainclawProjects } from '../core/workspace-projects.js';
 
@@ -158,9 +158,9 @@ export function runListPlans(options: ListPlansOptions = {}): void {
   }
 
   if (localPlans.length === 0) {
-    // Check descendants for signal
+    // Check descendants for signal (a hint nobody asked for: not worth walking home)
     const cwd = options.cwd ?? process.cwd();
-    const descendantGroups = scanDescendantPlans(cwd, options);
+    const descendantGroups = isUserLevelHome(cwd) ? [] : scanDescendantPlans(cwd, options);
     const totalDescendantPlans = descendantGroups.reduce((sum, g) => sum + g.plans.length, 0);
     console.log('No plan items found.');
     if (totalDescendantPlans > 0) {
