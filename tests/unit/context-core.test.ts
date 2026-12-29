@@ -10,11 +10,11 @@ import { ensureMemoryDir } from '../../src/core/io.js';
 import { buildContext, buildContextDigest, renderContextMarkdown, renderContextPromptTemplate } from '../../src/core/context.js';
 import { runSessionStart } from '../../src/commands/session-start.js';
 import { saveRuntimeNote } from '../../src/core/runtime.js';
-import { saveState } from '../../src/core/state.js';
+import { mutateState, saveState } from '../../src/core/state.js';
 import { saveOperationalTrap } from '../../src/core/traps.js';
 import { createAssignment, loadAssignment, transitionAssignment } from '../../src/core/assignments.js';
 import { closeLoop, openLoop } from '../../src/core/loops/store.js';
-import type { Candidate, RuntimeNote, State } from '../../src/core/schema.js';
+import type { Candidate, PlanItem, RuntimeNote, State } from '../../src/core/schema.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 function iso(minutesAgo: number): string {
@@ -942,22 +942,85 @@ describe('core/context', () => {
       ],
     }, workspace.dir);
 
-    // No target — base scoring only. Plans and handoffs must beat decisions.
+    // No target — base scoring only. Handoffs must beat decisions; plans have their own list.
     const result = buildContext({ maxItems: 8, cwd: workspace.dir });
 
-    const planItem = result.selected.find((i) => i.section === 'plan');
     const handoffItem = result.selected.find((i) => i.section === 'handoff');
-    assert.ok(planItem, 'plan item should appear in context');
     assert.ok(handoffItem, 'open handoff should appear in context');
-    assert.ok(planItem!.reasons.some((r) => r.includes('execution boost')), 'plan should have execution boost reason');
     assert.ok(handoffItem!.reasons.some((r) => r.includes('open handoff signal')), 'handoff should have open handoff signal reason');
+    assert.deepEqual(result.plan_summary?.map((plan) => plan.id), ['pln_priority_todo'], 'plan should appear in context');
+  });
 
-    // Plans must rank above decisions
-    const planIdx = result.selected.indexOf(planItem!);
-    const firstDecisionIdx = result.selected.findIndex((i) => i.section === 'decision');
-    if (firstDecisionIdx !== -1) {
-      assert.ok(planIdx < firstDecisionIdx, 'plan should rank before decisions');
-    }
+  function openPlan(id: string, extra: Partial<PlanItem> = {}): PlanItem {
+    return {
+      id,
+      text: `Plan ${id}`,
+      created_at: iso(15),
+      updated_at: iso(10),
+      author: 'someone',
+      status: 'todo',
+      priority: 'medium',
+      tags: [],
+      depends_on: [],
+      ...extra,
+    } as PlanItem;
+  }
+
+  it('leaves every ranked place to knowledge and says how many plans are not listed', () => {
+    const linked = { related_paths: ['src/auth/routes.ts'] };
+    saveDecisions(Array.from({ length: 4 }, (_, i) => ({ id: `dec_${i}`, text: `Auth decision ${i}`, ...linked })));
+    mutateState((state) => {
+      state.plan_items.push(
+        ...Array.from({ length: 7 }, (_, i) => openPlan(`pln_todo_${i}`, linked)),
+        openPlan('pln_running', { ...linked, status: 'in_progress' }),
+        openPlan('pln_elsewhere', { related_paths: ['docs/guide.md'], status: 'in_progress' }),
+      );
+    }, workspace.dir);
+
+    const result = buildContext({ target: 'src/auth/routes.ts', maxItems: 4, cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.section), ['decision', 'decision', 'decision', 'decision']);
+    assert.equal(result.plan_summary?.length, 5);
+    assert.deepEqual(result.plan_summary?.[0], { id: 'pln_running', short_label: 'Plan pln_running', status: 'in_progress, medium' });
+    assert.ok(!result.plan_summary?.some((plan) => plan.id === 'pln_elsewhere'));
+    assert.deepEqual(result.omitted, [{ what: 'open plans', count: 3, via: { tool: 'bclaw_context', args: { kind: 'board' } } }]);
+
+    const markdown = renderContextMarkdown(result);
+    assert.match(markdown, /- \[pln_running\] <plan> Plan pln_running \(in_progress, medium\)/);
+    assert.match(markdown, /- 3 open plans: bclaw_context\({"kind":"board"}\)/);
+    assert.match(renderContextPromptTemplate(result), /id=pln_running status="in_progress, medium"/);
+  });
+
+  it('keeps the plans I work on visible when they do not name the target', () => {
+    const mine = { agent: workspace.currentAgent.agent_name, agent_id: workspace.currentAgent.agent_id };
+    saveClaim({
+      ...mine,
+      id: generateClaimId(),
+      scope: 'docs',
+      description: 'Working on docs',
+      created_at: iso(1),
+      status: 'active',
+      plan_id: 'pln_claimed',
+    }, workspace.dir);
+    createAssignment({
+      agent: mine.agent,
+      dispatcher_agent: 'codex',
+      scope: 'docs',
+      description: 'Dispatched work',
+      claim_id: 'clm_dispatched',
+      plan_id: 'pln_dispatched',
+    }, workspace.dir);
+    saveDecisions([]);
+    mutateState((state) => {
+      state.plan_items.push(
+        openPlan('pln_unrelated'),
+        openPlan('pln_claimed'),
+        openPlan('pln_dispatched'),
+        openPlan('pln_assigned', { assignee: mine.agent }),
+      );
+    }, workspace.dir);
+
+    const result = buildContext({ target: 'src/auth/routes.ts', agent: mine.agent, cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.plan_summary?.map((plan) => plan.id), ['pln_claimed', 'pln_dispatched', 'pln_assigned']);
   });
 
   it('adds compact session metrics for the current session context', () => {

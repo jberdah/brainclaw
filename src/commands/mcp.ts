@@ -1920,16 +1920,6 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       // The full payload remains available via bclaw_context(kind='memory').
       let resultPayload: unknown = contextResult ?? null;
       if (useCompact && contextResult) {
-        const planItems = contextResult.selected
-          .filter((item: { section: string }) => item.section === 'plan')
-          .slice(0, 5)
-          .map((item: { id: string; text: string; extra?: string; plan_id?: string }) => ({
-            id: item.id,
-            short_label: item.text.slice(0, 120),
-            status: item.extra ?? 'unknown',
-            plan_id: item.plan_id,
-          }));
-
         const stalePool = stalePostAging ?? contextResult.stale_warnings ?? [];
         const staleTop3 = stalePool.slice(0, 3).map(
           (w: { id: string; entity: string; text: string; age_days: number }) => ({
@@ -1966,7 +1956,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           memory_version: contextResult.memory_version,
           memory_density: contextResult.memory_density,
           context_diff: trimmedDiff ?? null,
-          plan_summary: planItems,
+          plan_summary: contextResult.plan_summary ?? [],
           stale_warnings: staleTop3,
           ...(staleAggregate ? { stale_warnings_aggregate: staleAggregate } : {}),
           workflow_hints: hintsPool.slice(0, 3),

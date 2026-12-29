@@ -46,3 +46,5 @@ Current version: `1.2`
 - `execution_context` and `agent_tooling` are opportunistic and may be omitted when not useful.
 - `derived_signals` are non-canonical bootstrap hints, not accepted project memory.
 - `agent_tooling` inventories local capabilities and constraints; it does not imply project decisions.
+- `selected` ranks knowledge and signals. Open plans are listed apart in `plan_summary` (at most 5: the plans you work on first, then those naming the target).
+- `omitted` says what was left out: `{ what, count, via }`, where `via` is the exact call that returns it.

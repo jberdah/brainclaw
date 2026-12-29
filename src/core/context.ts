@@ -113,6 +113,20 @@ export interface OpenWorkSummary {
   in_progress_plans: Pick<PlanItem, 'id' | 'text' | 'assignee'>[];
 }
 
+/** An open plan in one line: `bclaw_get(entity="plan", id)` returns the rest. */
+export interface PlanSummaryItem {
+  id: string;
+  short_label: string;
+  status: string;
+}
+
+/** Something a response leaves out, and the exact call that returns it. */
+export interface ContextOmission {
+  what: string;
+  count: number;
+  via: { tool: string; args: Record<string, unknown> };
+}
+
 export interface SessionMetricsSummary {
   active_claims: number;
   edits_since_last_memory: number;
@@ -161,6 +175,9 @@ export interface ContextResult {
    * crawl the store.
    */
   memory_lifecycle?: MemoryLifecycleMetrics;
+  /** Open plans that are mine or tied to the target. Plans are not ranked in `selected`. */
+  plan_summary?: PlanSummaryItem[];
+  omitted?: ContextOmission[];
   selected: ContextItem[];
 }
 
@@ -570,7 +587,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     // Layer 1: boost plans assigned to me (+5)
     if (item.score >= 0 && item.section === 'plan' && item.extra?.includes(`assignee:${agentName}`)) {
       item.score += 5;
-      item.reasons = uniqueReasons([...item.reasons, 'agent-layer: my assigned plan']);
+      item.reasons = uniqueReasons([...item.reasons, MY_PLAN]);
     }
 
     // Layer 2: boost items authored by me (+0.5)
@@ -616,10 +633,10 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
 
   const createdAt = new Map(dated.map((record) => [record.id, record.created_at]));
   const age = (item: ContextItem): string => createdAt.get(item.id) ?? '';
-  const ranked = items
+  const scored = items
     .filter(item => item.score >= 0)
-    .sort((a, b) => b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id))
-    .slice(0, maxItems);
+    .sort((a, b) => b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id));
+  const ranked = scored.filter((item) => item.section !== 'plan').slice(0, maxItems);
 
   const selected = maxChars ? applyCharBudget(ranked, maxChars) : ranked;
   const resumeSummary = buildCurrentAgentResumeSummary(contextCwd);
@@ -633,7 +650,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   // Density reflects what the store HAS, not what the char budget keeps:
   // classify pre-budget so a tight budget_tokens on a rich store never
   // misreads as 'low' and triggers a bootstrap re-scan (pln#542 interaction).
-  const memoryDensity = classifyMemoryDensity(ranked.length);
+  const memoryDensity = classifyMemoryDensity(Math.min(scored.length, maxItems));
   const bootstrapEnabled = options.bootstrap !== false;
   const testMode = process.env.BRAINCLAW_TEST_MODE === '1';
   let bootstrapAvailable = false;
@@ -729,6 +746,15 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         in_progress_plans: inProgressPlans.map(({ id, text, assignee }) => ({ id, text, assignee })),
       };
     }
+  }
+  const omitted: ContextOmission[] = [];
+  const workPlanIds = new Set([...myClaims, ...(openWork?.active_assignments ?? [])].map((work) => work.plan_id));
+  const plans = scored
+    .filter((item) => item.section === 'plan'
+      && (!target || workPlanIds.has(item.id) || item.reasons.includes(MY_PLAN) || isTiedToTarget(item)))
+    .sort((a, b) => Number(workPlanIds.has(b.id)) - Number(workPlanIds.has(a.id)));
+  if (plans.length > MAX_PLANS) {
+    omitted.push({ what: 'open plans', count: plans.length - MAX_PLANS, via: { tool: 'bclaw_context', args: { kind: 'board' } } });
   }
   const sessionMetrics = buildSessionMetrics({
     cwd: contextCwd,
@@ -886,6 +912,10 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     workflow_hints: buildWorkflowHints(myClaims, openWork, state.plan_items, memoryLifecycleMetrics),
     stale_warnings: staleWarnings,
     memory_lifecycle: memoryLifecycleMetrics.total_items > 0 ? memoryLifecycleMetrics : undefined,
+    plan_summary: plans.length > 0
+      ? plans.slice(0, MAX_PLANS).map(({ id, text, extra }) => ({ id, short_label: text.slice(0, 120), status: extra ?? 'unknown' }))
+      : undefined,
+    omitted: omitted.length > 0 ? omitted : undefined,
     selected,
   };
 
@@ -1095,6 +1125,17 @@ export function renderContextMarkdown(result: ContextResult, explain: boolean = 
   }
   lines.push('');
 
+  if (result.plan_summary) {
+    lines.push('Open plans:');
+    lines.push(...result.plan_summary.map((plan) => `- [${plan.id}] <plan> ${plan.short_label} (${plan.status})`));
+    lines.push('');
+  }
+  if (result.omitted) {
+    lines.push('Not shown:');
+    lines.push(...result.omitted.map((omission) => `- ${omissionLine(omission)}`));
+    lines.push('');
+  }
+
   if (result.selected.length === 0) {
     lines.push('- No relevant canonical memory found.');
     if (result.derived_signals && result.derived_signals.length > 0) {
@@ -1125,6 +1166,10 @@ export function renderContextMarkdown(result: ContextResult, explain: boolean = 
   }
 
   return lines.join('\n');
+}
+
+function omissionLine({ what, count, via }: ContextOmission): string {
+  return `${count} ${what}: ${via.tool}(${JSON.stringify(via.args)})`;
 }
 
 export function renderContextPromptTemplate(result: ContextResult, compact: boolean = false): string {
@@ -1386,6 +1431,16 @@ export function renderContextPromptTemplate(result: ContextResult, compact: bool
       }
     }
   }
+  if (result.plan_summary) {
+    lines.push(compact ? 'pl:' : 'plans:');
+    lines.push(...result.plan_summary.map((plan) => compact
+      ? `  - id=${plan.id} st="${plan.status}" tx="${plan.short_label}"`
+      : `  - id=${plan.id} status="${plan.status}" text="${plan.short_label}"`));
+  }
+  if (result.omitted) {
+    lines.push(compact ? 'om:' : 'omitted:');
+    lines.push(...result.omitted.map((omission) => `  - ${omissionLine(omission)}`));
+  }
   lines.push(compact ? 'i:' : 'items:');
   if (result.selected.length === 0) {
     lines.push(compact ? '  - n' : '  - none');
@@ -1511,12 +1566,12 @@ export function renderContextClaudeDesktop(result: ContextResult): string {
   lines.push('');
 
   // Active plans (task queue)
-  const plans = result.selected.filter(i => i.section === 'plan');
+  const plans = result.plan_summary ?? [];
   if (plans.length > 0) {
     lines.push('## Tasks');
-    for (const p of plans.slice(0, 5)) {
-      const status = p.extra?.match(/\b(todo|in_progress|blocked)\b/)?.[0] ?? 'todo';
-      const text = p.text.length > 100 ? p.text.slice(0, 97) + '...' : p.text;
+    for (const p of plans) {
+      const status = p.status.match(/\b(todo|in_progress|blocked)\b/)?.[0] ?? 'todo';
+      const text = p.short_label.length > 100 ? p.short_label.slice(0, 97) + '...' : p.short_label;
       lines.push(`- [${status}] ${text} (${p.id})`);
     }
     lines.push('');
@@ -1915,13 +1970,14 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
     reasons.push('path match: folder');
   }
 
-  // Profile weighting
-  // Plans are always highest priority (actionable items)
-  if (item.section === 'plan') {
-    score += 4;
-    reasons.push('execution boost');
+  // Plans are only ranked among themselves.
+  if (item.section === 'plan' && (item.extra ?? '').startsWith('in_progress')) {
+    score += 3;
+    reasons.push('plan in progress');
   }
-  // Open handoffs are second-highest (pending transitions)
+
+  // Profile weighting
+  // Open handoffs come first at equal relevance (pending transitions)
   if (item.section === 'handoff') {
     score += 3;
     reasons.push('open handoff signal');
@@ -1952,10 +2008,6 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
   if (profile === 'research' && (item.section === 'decision' || item.section === 'candidate')) {
     score += 2;
     reasons.push('profile boost: research');
-  }
-  if (profile === 'compact' && item.section === 'plan' && (item.extra ?? '').includes('in_progress')) {
-    score += 3;
-    reasons.push('profile boost: compact');
   }
   if (profile === 'copilot' && item.section === 'constraint') {
     score += 3;
@@ -2003,6 +2055,14 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
   }
 
   return { score, reasons: uniqueReasons(reasons) };
+}
+
+const MY_PLAN = 'agent-layer: my assigned plan';
+const MAX_PLANS = 5;
+
+/** The item names the target, by a linked path or in its text or tags. */
+function isTiedToTarget(item: ContextItem): boolean {
+  return item.reasons.some((reason) => /^(path|text|tag) match/.test(reason));
 }
 
 function uniqueReasons(reasons: string[]): string[] {
