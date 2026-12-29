@@ -24,11 +24,12 @@ import { listCandidates } from './candidates.js';
 import { listClaims, isClaimExpired, assessClaimLiveness, type ClaimLivenessStatus } from './claims.js';
 import { listAssignments } from './assignments.js';
 import { reconcileOrphanedLoopAssignmentsFromList } from './assignment-reconciler.js';
+import { pathRelation } from './path-relation.js';
 import { listRuntimeNotes } from './runtime.js';
 import { isTrapActive, listOperationalTraps } from './traps.js';
 import { buildEstimationReport } from '../commands/estimation-report.js';
 import { detectStaleness, type StalenessWarning } from './staleness.js';
-import type { Claim, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy } from './schema.js';
+import type { Claim, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy, State } from './schema.js';
 
 export const CONTEXT_SCHEMA_VERSION = '1.2';
 
@@ -343,7 +344,8 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     });
   }
 
-  for (const trap of listOperationalTraps({ hostId: options.host, includeAllHosts: options.allHosts }, contextCwd).filter((entry) => isTrapActive(entry))) {
+  const operationalTraps = listOperationalTraps({ hostId: options.host, includeAllHosts: options.allHosts }, contextCwd).filter((entry) => isTrapActive(entry));
+  for (const trap of operationalTraps) {
     items.push({
       id: trap.id,
       section: 'trap',
@@ -442,9 +444,11 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   // Merge items from parent stores (multi-store hierarchy)
   // Primary store is storeChain[0]; parents are storeChain[1+]
   const seenIds = new Set(items.map((i) => i.id));
+  const dated = [...stateRecords(state), ...operationalTraps, ...runtimeNotes, ...pendingCandidates];
   for (const parentStore of storeChain.slice(1)) {
     try {
       const parentState = loadState(parentStore.cwd);
+      dated.push(...stateRecords(parentState));
       const storeLabel = parentStore.role !== 'unknown' ? parentStore.role : `depth:${parentStore.depth}`;
 
       for (const c of parentState.active_constraints) {
@@ -535,7 +539,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section)));
   }
 
-  const queryTerms = tokenise(target);
+  const queryTerms = targetTerms(target);
 
   // Agent-layer scoring: boost items related to the current agent's claims
   const agentName = agent;
@@ -556,9 +560,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
 
     // Layer 1: boost items in my claimed scope (+6)
     if (item.score >= 0 && myClaimScopes.length > 0 && item.related_paths) {
-      const overlaps = item.related_paths.some((p) =>
-        myClaimScopes.some((scope) => p.includes(scope) || scope.includes(p))
-      );
+      const overlaps = item.related_paths.some((p) => myClaimScopes.some((scope) => pathRelation(scope, p)));
       if (overlaps) {
         item.score += 6;
         item.reasons = uniqueReasons([...item.reasons, 'agent-layer: my claimed scope']);
@@ -612,9 +614,11 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     }
   }
 
+  const createdAt = new Map(dated.map((record) => [record.id, record.created_at]));
+  const age = (item: ContextItem): string => createdAt.get(item.id) ?? '';
   const ranked = items
     .filter(item => item.score >= 0)
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .sort((a, b) => b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id))
     .slice(0, maxItems);
 
   const selected = maxChars ? applyCharBudget(ranked, maxChars) : ranked;
@@ -1818,12 +1822,23 @@ function isExecutionSensitiveTarget(target: string): boolean {
   ].some((token) => terms.includes(token));
 }
 
-function tokenise(input: string): string[] {
-  return input
-    .toLowerCase()
-    .split(/[^a-z0-9_/-]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
+function stateRecords(state: State): Array<{ id: string; created_at: string }> {
+  return [...state.plan_items, ...state.active_constraints, ...state.recent_decisions, ...state.known_traps, ...state.open_handoffs];
+}
+
+/**
+ * Words to look for in the text of an item. A path gives its file name, that name
+ * without extension, and the whole path without extension: the extension and the
+ * folder names alone match almost every item, and pathRelation() scores folders.
+ */
+function targetTerms(target: string): string[] {
+  const terms = target.toLowerCase().replace(/\\/g, '/').split(/[\s,;]+/).flatMap((word) => {
+    if (!/[/.]/.test(word)) return word.split(/[^a-z0-9_-]+/);
+    const { dir, base, name } = path.posix.parse(word);
+    // Two letters ("io") are found inside most words.
+    return [path.posix.join(dir, name), base, name].filter((term) => term.length > 2);
+  });
+  return [...new Set(terms)].filter(Boolean);
 }
 
 function normalizeContextTarget(target: string | undefined, requestedCwd: string, contextCwd: string): string {
@@ -1852,17 +1867,6 @@ function normalizeContextTarget(target: string | undefined, requestedCwd: string
   return relativeToContext.split(path.sep).join('/');
 }
 
-function matchesPath(pattern: string, target: string): boolean {
-  if (pattern === target) return true;
-  const regexStr = '^' + pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&') // escape regex chars but keep globs intact
-    .replace(/\*\*/g, '__GLOBSTAR__')
-    .replace(/\*/g, '__GLOB__')
-    .replace(/__GLOBSTAR__/g, '.*')
-    .replace(/__GLOB__/g, '[^/]*') + '$';
-  return new RegExp(regexStr).test(target);
-}
-
 function summariseScopedItem(item: { id: string; text: string; created_at: string }): ScopedActivityItemSummary {
   return {
     id: item.id,
@@ -1885,23 +1889,14 @@ function matchesScopeTarget(
   }
 
   if (item.related_paths && item.related_paths.length > 0) {
-    return item.related_paths.some((pattern) => matchesPath(pattern, target));
+    return item.related_paths.some((p) => pathRelation(p, target));
   }
 
-  const terms = scopeTerms(target);
-  if (terms.length === 0) {
-    return false;
-  }
-  const haystack = `${item.text.toLowerCase()} ${(item.tags ?? []).join(' ').toLowerCase()}`;
-  return terms.some((term) => haystack.includes(term));
-}
-
-function scopeTerms(target: string): string[] {
-  const direct = tokenise(target);
-  const segments = target
-    .split(/[\\/]/)
-    .flatMap((segment) => tokenise(segment));
-  return [...new Set([...direct, ...segments])];
+  const tags = (item.tags ?? []).map((tag) => tag.toLowerCase());
+  const haystack = [item.text.toLowerCase(), ...tags].join(' ');
+  // A tag may name a folder of the target; in free text that name proves nothing.
+  return targetTerms(target).some((term) => haystack.includes(term))
+    || target.toLowerCase().split(/[\\/]/).some((folder) => tags.includes(folder));
 }
 
 function computeRelevance(item: ContextItem, terms: string[], profile: string, target: string): {
@@ -1911,15 +1906,13 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
   let score = 1;
   const reasons: string[] = ['base memory signal'];
 
-  // Path filtering logic
-  if (item.related_paths && item.related_paths.length > 0 && target) {
-    const isMatch = item.related_paths.some(p => matchesPath(p, target));
-    if (isMatch) {
-      score += 10; // High boost for direct spatial match
-      reasons.push('path match');
-    } else {
-      return { score: -1, reasons: ['filtered out: path mismatch'] };
-    }
+  const relations = target ? (item.related_paths ?? []).map((p) => pathRelation(p, target)) : [];
+  if (relations.includes('same')) {
+    score += 10;
+    reasons.push('path match');
+  } else if (relations.some(Boolean)) {
+    score += 8;
+    reasons.push('path match: folder');
   }
 
   // Profile weighting

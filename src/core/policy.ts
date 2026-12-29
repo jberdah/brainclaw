@@ -11,6 +11,7 @@
 import { listClaims, isClaimExpired } from './claims.js';
 import { loadState } from './state.js';
 import { loadInstructions, resolveInstructions } from './instructions.js';
+import { pathRelation } from './path-relation.js';
 import type { Claim, Constraint, Trap, InstructionEntry } from './schema.js';
 
 // ---------------------------------------------------------------------------
@@ -93,41 +94,6 @@ export function assertCrossProjectBoundary(entity: CrossProjectEntity, targetPro
 }
 
 // ---------------------------------------------------------------------------
-// Path matching (reuses check-constraints pattern)
-// ---------------------------------------------------------------------------
-
-function normPath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\.\//, '');
-}
-
-/**
- * Returns true if `targetScope` overlaps with `relatedPath`.
- * Matches exactly or via prefix (directory containment) in both directions.
- */
-function scopeOverlaps(targetScope: string, relatedPath: string): boolean {
-  const s = normPath(targetScope).replace(/\/$/, '');
-  const r = normPath(relatedPath).replace(/\/$/, '');
-  // Exact match
-  if (s === r) return true;
-  // Target is inside related path (e.g. scope=src/core/foo.ts, related=src/core)
-  if (s.startsWith(r + '/')) return true;
-  // Related path is inside target scope (e.g. scope=src/core, related=src/core/foo.ts)
-  if (r.startsWith(s + '/')) return true;
-  return false;
-}
-
-/**
- * Check if a claim's scope overlaps with the target scope.
- * Claims use free-form scope strings — may be a single path, a directory,
- * or multiple space-separated paths (e.g. "src/views/A.astro src/components/B.astro").
- */
-function claimScopeOverlaps(targetScope: string, claimScope: string): boolean {
-  // Split space-separated scopes and check each segment
-  const segments = claimScope.split(/\s+/).filter(Boolean);
-  return segments.some(segment => scopeOverlaps(targetScope, segment));
-}
-
-// ---------------------------------------------------------------------------
 // Core check
 // ---------------------------------------------------------------------------
 
@@ -142,7 +108,7 @@ export function checkPolicy(options: CheckPolicyOptions): PolicyCheckResult {
   // --- 1. Claim check ---
   const allClaims = listClaims(cwd);
   const activeClaims = allClaims.filter(c => c.status === 'active' && !isClaimExpired(c));
-  const claimsOnScope = activeClaims.filter(c => claimScopeOverlaps(scope, c.scope));
+  const claimsOnScope = activeClaims.filter(c => pathRelation(c.scope, scope));
 
   if (agent) {
     const agentLower = agent.toLowerCase();
@@ -176,7 +142,7 @@ export function checkPolicy(options: CheckPolicyOptions): PolicyCheckResult {
     const expiredMyClaims = allClaims.filter(c =>
       c.status === 'active' && isClaimExpired(c) &&
       (c.agent.toLowerCase() === agentLower || c.agent_id?.toLowerCase() === agentLower) &&
-      claimScopeOverlaps(scope, c.scope)
+      pathRelation(c.scope, scope)
     );
     for (const c of expiredMyClaims) {
       warnings.push({
@@ -200,7 +166,7 @@ export function checkPolicy(options: CheckPolicyOptions): PolicyCheckResult {
   // --- 2. Constraint check ---
   const state = loadState(cwd);
   const matchingConstraints = state.active_constraints.filter(c =>
-    c.related_paths?.some(rp => scopeOverlaps(scope, rp))
+    c.related_paths?.some(rp => pathRelation(rp, scope))
   );
   for (const c of matchingConstraints) {
     const catLabel = c.category ? ` [${c.category}]` : '';
@@ -215,7 +181,7 @@ export function checkPolicy(options: CheckPolicyOptions): PolicyCheckResult {
   // --- 3. Trap check ---
   const matchingTraps = state.known_traps.filter(t =>
     t.status === 'active' &&
-    t.related_paths?.some(rp => scopeOverlaps(scope, rp))
+    t.related_paths?.some(rp => pathRelation(rp, scope))
   );
   for (const t of matchingTraps) {
     const sevLabel = t.severity ? ` [${t.severity}]` : '';

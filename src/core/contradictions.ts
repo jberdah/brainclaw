@@ -1,3 +1,4 @@
+import { pathRelation } from './path-relation.js';
 import type {
   CandidateContradiction,
   Constraint,
@@ -301,7 +302,7 @@ function pathsOverlap(left?: string[], right?: string[]): boolean {
   if (!left || !right || left.length === 0 || right.length === 0) {
     return false;
   }
-  return left.some((leftPath) => right.some((rightPath) => leftPath.startsWith(rightPath) || rightPath.startsWith(leftPath) || leftPath === rightPath));
+  return left.some((leftPath) => right.some((rightPath) => pathRelation(leftPath, rightPath)));
 }
 
 function tagsOverlap(left: string[], right: string[]): boolean {

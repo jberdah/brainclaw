@@ -74,6 +74,23 @@ describe('core/contradictions', () => {
     assert.equal(reports.length, 0);
   });
 
+  it('does not take a folder whose name starts the same for an overlapping path', () => {
+    const state = createState();
+    state.recent_decisions.push({
+      id: 'dec_core',
+      text: 'Gateway should always enable OAuth fallback',
+      created_at: '2026-03-15T10:00:00Z',
+      author: 'alice',
+      tags: [],
+      related_paths: ['src/auth'],
+    });
+
+    const conflicts = (path: string) =>
+      detectNewItemContradictions('Gateway should never enable OAuth fallback', [], [path], state).length;
+    assert.equal(conflicts('src/auth-legacy/gateway.ts'), 0);
+    assert.equal(conflicts('src/auth/gateway.ts'), 1);
+  });
+
   it('detects contradictions for a new item against existing state', () => {
     const state = createState();
     state.recent_decisions.push({

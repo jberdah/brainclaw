@@ -42,6 +42,7 @@ import { createInstruction, loadInstructions, saveInstruction } from './instruct
 import { resolveCurrentAgentName } from './agent-registry.js';
 import { loadState, persistState } from './state.js';
 import { rebuildProjectMd } from './markdown.js';
+import { pathRelation } from './path-relation.js';
 
 const README_CANDIDATES = ['README.md', 'README', 'README.txt', 'README.mdx'];
 const DOC_HINTS = ['docs', 'doc'];
@@ -2039,7 +2040,7 @@ function scoreSeed(seed: MemorySeedDocument, target?: string): number {
   }
 
   const normalizedTarget = target.toLowerCase();
-  if (seed.related_paths?.some((relatedPath) => matchesPath(relatedPath, target))) {
+  if (seed.related_paths?.some((relatedPath) => pathRelation(relatedPath, target))) {
     score += 6;
   }
   if (seed.text.toLowerCase().includes(normalizedTarget)) {
@@ -2083,17 +2084,6 @@ function confidenceWeight(confidence: MemorySeedConfidence): number {
   if (confidence === 'high') return 3;
   if (confidence === 'medium') return 2;
   return 1;
-}
-
-function matchesPath(pattern: string, target: string): boolean {
-  if (pattern === target) return true;
-  const regexStr = '^' + pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '__GLOBSTAR__')
-    .replace(/\*/g, '__GLOB__')
-    .replace(/__GLOBSTAR__/g, '.*')
-    .replace(/__GLOB__/g, '[^/]*') + '$';
-  return new RegExp(regexStr).test(target);
 }
 
 function collectSectionSnippet(lines: string[], headingIndex: number): string | undefined {

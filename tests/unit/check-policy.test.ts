@@ -304,6 +304,40 @@ describe('checkPolicy', () => {
     assert.equal(result.blocks.length, 0);
   });
 
+  it('finds a claim whose scope lists several paths separated by commas', () => {
+    saveClaim({
+      id: generateClaimId(),
+      agent: 'other-agent',
+      scope: 'src/core/foo.ts, src/core/bar.ts',
+      description: 'Other agent working on two files',
+      created_at: nowISO(),
+      status: 'active',
+    }, workspace.dir);
+
+    for (const scope of ['src/core/foo.ts', 'src/core/bar.ts']) {
+      const result = checkPolicy({ scope, agent: 'test-agent', cwd: workspace.dir });
+      assert.equal(result.blocks[0]?.kind, 'claim_conflict', scope);
+    }
+  });
+
+  it('warns about a constraint linked to a glob that matches the scope', () => {
+    const state = loadState(workspace.dir);
+    state.active_constraints.push({
+      id: 'cst_glob',
+      text: 'Migrations are append-only',
+      created_at: nowISO(),
+      author: 'test-agent',
+      status: 'active',
+      tags: [],
+      related_paths: ['db/migrations/**'],
+    });
+    saveState(state, workspace.dir);
+
+    const kinds = (scope: string) => checkPolicy({ scope, cwd: workspace.dir }).warnings.map((warning) => warning.kind);
+    assert.ok(kinds('db/migrations/2026/01.sql').includes('constraint'));
+    assert.ok(!kinds('db/seeds/01.sql').includes('constraint'));
+  });
+
   it('allows only signaling entities for cross-project writes', () => {
     assert.equal(checkCrossProjectBoundary('candidate', 'brainclaw-site').allowed, true);
     assert.equal(checkCrossProjectBoundary('handoff', 'brainclaw-site').allowed, true);

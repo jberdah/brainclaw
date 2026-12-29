@@ -11,6 +11,7 @@ import {
   loadBootstrapProfile,
   listBootstrapSeeds,
   runBootstrapProfile,
+  selectDerivedSignals,
   uninstallBootstrapImport,
 } from '../../src/core/bootstrap.js';
 import { loadInstructions } from '../../src/core/instructions.js';
@@ -167,6 +168,23 @@ describe('core/bootstrap', () => {
     assert.ok((result.importPlan.interview?.question_count ?? 0) > 0);
     assert.ok(result.importPlan.interview?.questions.some((question) =>
       question.audience === 'ide_chat' && question.prompt.includes('CLAUDE.md')));
+  });
+
+  it('ranks a signal linked to a file of the target folder first', () => {
+    const seedsDir = path.join(workspace.dir, '.brainclaw', 'discovery', 'bootstrap', 'seeds');
+    fs.mkdirSync(seedsDir, { recursive: true });
+    const seeds = [
+      { id: 'seed_command', text: 'Run the linter', seed_kind: 'command', related_paths: ['package.json'] },
+      { id: 'seed_hotspot', text: 'Often changed', seed_kind: 'hotspot', related_paths: ['src/auth/routes.ts'] },
+    ];
+    for (const seed of seeds) {
+      fs.writeFileSync(path.join(seedsDir, `${seed.id}.json`), JSON.stringify({
+        ...seed, derived_at: '2026-01-01T00:00:00Z', source_kind: 'git', source_ref: 'git', confidence: 'low', tags: [],
+      }), 'utf-8');
+    }
+
+    const signals = selectDerivedSignals('src/auth', 5, workspace.dir);
+    assert.deepEqual(signals.map((signal) => signal.id), ['seed_hotspot', 'seed_command']);
   });
 
   it('reuses a valid profile and refresh replaces previous seeds', () => {

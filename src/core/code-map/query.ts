@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getLifecycleStats, type MemoryLifecycleEntity } from '../memory-lifecycle.js';
+import { pathRelation } from '../path-relation.js';
 import { hashContent } from './extractor.js';
 import { makeFreshnessBadge } from './freshness.js';
 import {
@@ -747,12 +748,12 @@ export function attachRelatedMemory(
     const sources = new Set<RelatedMemoryMatchSource>();
     // related_paths — strongest signal.
     for (const rp of item.related_paths ?? []) {
-      const norm = rp.replace(/\\/g, '/');
-      if (pathSet.has(norm)) {
-        score += 5;
-        direct ||= targetPaths.has(norm);
+      const linked = [...pathSet].filter((p) => pathRelation(rp, p) === 'same');
+      if (linked.length > 0) {
+        score += 5 * linked.length;
+        direct ||= linked.some((p) => targetPaths.has(p));
         sources.add('related_path');
-      } else if (baseNames.has(path.basename(norm))) {
+      } else if (baseNames.has(path.basename(rp.replace(/\\/g, '/')))) {
         score += 3;
         sources.add('related_path_basename');
       }
@@ -1269,7 +1270,7 @@ export function attachMemoryIds(
         const fileNorm = f.path.replace(/\\/g, '/');
         const base2 = path.basename(fileNorm);
         const inPaths = (m.related_paths ?? []).some(
-          (rp) => rp.replace(/\\/g, '/') === fileNorm || path.basename(rp) === base2,
+          (rp) => pathRelation(rp, fileNorm) === 'same' || path.basename(rp) === base2,
         );
         const inText = (m.text ?? '').includes(fileNorm) || (m.text ?? '').includes(base2);
         const symbolTextMatch = (m.match_evidence?.matched_symbols.length ?? 0) > 0

@@ -462,6 +462,13 @@ describe('code-map related memory (spec §11)', () => {
     assert.deepEqual(brief.related_memory.map((m) => m.id), ['dec_doc']);
   });
 
+  it('reads a related path that lists several files', () => {
+    const items: RelatedMemoryItem[] = [
+      { id: 'm#list', kind: 'trap', text: 'keep both in step', tags: [], related_paths: ['src/a.ts, src/b.ts'] },
+    ];
+    assert.deepEqual(attachRelatedMemory(items, ['src/a.ts'], []).map((m) => m.id), ['m#list']);
+  });
+
   it('breaks equal scores with the newest memory', () => {
     const items: RelatedMemoryItem[] = [
       { id: 'm#a', kind: 'trap', text: 'old', tags: [], related_paths: ['src/a.ts'], created_at: '2026-01-01T00:00:00Z' },

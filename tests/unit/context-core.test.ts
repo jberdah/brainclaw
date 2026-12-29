@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInstruction } from '../../src/core/instructions.js';
 import { archiveCandidate, saveCandidate } from '../../src/core/candidates.js';
+import { generateClaimId, saveClaim } from '../../src/core/claims.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defaultConfig, saveConfig } from '../../src/core/config.js';
@@ -503,6 +504,77 @@ describe('core/context', () => {
 
     const rebuiltDigest = buildContextDigest(result);
     assert.equal(rebuiltDigest, result.digest);
+  });
+
+  function saveDecisions(decisions: Array<{ id: string; text: string; minutesAgo?: number; related_paths?: string[] }>): void {
+    saveState({
+      version: 1,
+      write_version: 1,
+      active_constraints: [],
+      recent_decisions: decisions.map(({ minutesAgo = 10, ...decision }) => ({
+        ...decision,
+        created_at: iso(minutesAgo),
+        author: workspace.currentAgent.agent_name,
+        tags: [],
+      })),
+      known_traps: [],
+      open_handoffs: [],
+      plan_items: [],
+    }, workspace.dir);
+  }
+
+  it('serves items linked to a file of the target folder, and keeps the ones linked elsewhere', () => {
+    saveDecisions([
+      { id: 'dec_a_elsewhere', text: 'Kept for the release', related_paths: ['docs/guide.md'] },
+      { id: 'dec_b_inside', text: 'Tokens expire hourly', related_paths: ['src/auth/routes.ts'] },
+      { id: 'dec_c_same', text: 'One module per provider', related_paths: ['src/auth/'] },
+    ]);
+
+    const result = buildContext({ target: 'src/auth', cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.id), ['dec_c_same', 'dec_b_inside', 'dec_a_elsewhere']);
+  });
+
+  it('does not search the text for the extension or the folder names of a target path', () => {
+    saveDecisions([
+      { id: 'dec_a_noise', text: 'Scripts under src and core stay small' },
+      { id: 'dec_b_queue', text: 'The queue drains before exit' },
+    ]);
+
+    const result = buildContext({ target: 'src/core/queue.ts', cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.id), ['dec_b_queue', 'dec_a_noise']);
+    assert.ok(!result.selected[1]!.reasons.some((reason) => reason.startsWith('text match')));
+    assert.equal(result.scoped_activity?.last_decision?.id, 'dec_b_queue');
+  });
+
+  it('ranks the newest item first when scores are equal', () => {
+    saveDecisions([
+      { id: 'dec_a_old', text: 'Logs go to stderr', minutesAgo: 90 },
+      { id: 'dec_b_new', text: 'Logs go to a file', minutesAgo: 5 },
+      { id: 'dec_c_mid', text: 'Logs rotate daily', minutesAgo: 45 },
+    ]);
+
+    const result = buildContext({ target: 'logs', cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.id), ['dec_b_new', 'dec_c_mid', 'dec_a_old']);
+  });
+
+  it('boosts items in my claimed folder, not in a folder whose name starts the same', () => {
+    saveClaim({
+      id: generateClaimId(),
+      agent: workspace.currentAgent.agent_name,
+      agent_id: workspace.currentAgent.agent_id,
+      scope: 'src/auth',
+      description: 'Working on auth',
+      created_at: iso(1),
+      status: 'active',
+    }, workspace.dir);
+    saveDecisions([
+      { id: 'dec_a_legacy', text: 'Frozen', related_paths: ['src/auth-legacy/routes.ts'] },
+      { id: 'dec_b_auth', text: 'Active', related_paths: ['src/auth/routes.ts'] },
+    ]);
+
+    const result = buildContext({ cwd: workspace.dir, agent: workspace.currentAgent.agent_name, bootstrap: false });
+    const boosted = result.selected.filter((item) => item.reasons.includes('agent-layer: my claimed scope'));
+    assert.deepEqual(boosted.map((item) => item.id), ['dec_b_auth']);
   });
 
   it('excludes resolved traps from active context and scoped activity', () => {
