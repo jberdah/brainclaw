@@ -37,7 +37,7 @@ import path from 'node:path';
 import { loadConfig } from './config.js';
 import { resolveCrossProjectLinks } from './cross-project.js';
 import { entityRecordPaths, MEMORY_DIR } from './io.js';
-import { resolvePrimaryStore, resolveWorkspaceRoot } from './store-resolution.js';
+import { isUserLevelHome, resolveStoreChain, resolveWorkspaceRoot } from './store-resolution.js';
 import { scanNestedBrainclawProjectsDetailed, summarizeWorkspaceProjects } from './workspace-projects.js';
 
 /** Entity kinds whose records live in a per-store directory keyed by id. */
@@ -212,6 +212,10 @@ export interface CandidateEnumeration {
    * default ceiling of 6). Surfacing this is the difference between "no such
    * entity" and "I did not look everywhere" — a caller about to REFUSE a mutation
    * needs to know which one it has.
+   *
+   * Unrelated projects elsewhere under the home directory do NOT set it: they are
+   * outside the candidate set, not a branch that was cut. Setting it for them
+   * would make every miss on every machine claim that a depth ceiling was hit.
    */
   incomplete: boolean;
 }
@@ -301,6 +305,7 @@ function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEn
    * happened to find, so the scanner now says it (still one scan, no extra I/O).
    */
   const addNested = (root: string): void => {
+    if (isUserLevelHome(root)) return;
     const scan = scanNestedBrainclawProjectsDetailed(root, maxDepth);
     for (const project of scan.projects) add(project.path);
     if (scan.truncated) incomplete = true;
@@ -327,12 +332,18 @@ function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEn
 
   // A workspace root can host nested project stores; so can the workspace root
   // ABOVE us, which is how a child project reaches its siblings.
+  //
+  // When that root is the user-level store, the store itself stays a candidate
+  // (`--store user` and `--store workspace` write plans and claims there), but the
+  // tree to scan is the one of the farthest store BELOW home.
   const wsRoot = resolveWorkspaceRoot(here);
-  if (wsRoot) {
-    add(wsRoot);
-    addNested(wsRoot);
-  } else if (resolvePrimaryStore(here)?.role === 'workspace') {
-    addNested(here);
+  add(wsRoot);
+  const treeRoot = wsRoot && isUserLevelHome(wsRoot)
+    ? resolveStoreChain(here).filter((store) => store.cwd !== wsRoot).at(-1)?.cwd
+    : wsRoot;
+  if (treeRoot) {
+    add(treeRoot);
+    addNested(treeRoot);
   }
 
   // A cross-project link can point at a WORKSPACE, whose own children are then

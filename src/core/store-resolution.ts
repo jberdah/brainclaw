@@ -465,6 +465,26 @@ export function resolveWorkspaceRoot(
 }
 
 /**
+ * True when `cwd` is the home directory and its store is only the user-level one.
+ *
+ * `~/.brainclaw` exists on every machine where setup or init ran, and the store
+ * chain ends at home, so `resolveWorkspaceRoot` answers "home" for any project
+ * whose own tree declares no `store_type: workspace`. Scanning from there walks
+ * the whole user profile. Home counts as a workspace only when its config says
+ * so (`store_type: workspace` or `project_mode: multi-project`). The location is
+ * the test, not `role: user`: rewriting the config drops `store_type`.
+ */
+export function isUserLevelHome(cwd: string): boolean {
+  if (path.relative(os.homedir(), cwd) !== '') return false;
+  if (resolvePrimaryStore(cwd)?.role === 'workspace') return false;
+  try {
+    return loadConfig(cwd).project_mode !== 'multi-project';
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Resolve a project reference (name or relative path) to an absolute path.
  * Returns undefined when the reference cannot be resolved to a valid brainclaw project.
  */
