@@ -929,7 +929,9 @@ export function runHygieneReport(options: DoctorOptions = {}): HygieneReport {
     return nowMs - new Date(anchor).getTime();
   };
   const offered_park_candidates = offered.filter((a) => heartbeatAgeMs(a) > policy.assignment_offered_ttl_ms).length;
-  const accepted_park_candidates = accepted.filter((a) => heartbeatAgeMs(a) > policy.assignment_accepted_ttl_ms).length;
+  // Same clock as the sweeper: an implicit acceptance leaves the heartbeat as it was.
+  const accepted_park_candidates = accepted.filter((a) =>
+    heartbeatAgeMs({ ...a, last_heartbeat_at: a.accepted_at ?? a.last_heartbeat_at }) > policy.assignment_accepted_ttl_ms).length;
 
   const handoffParkDry = parkServedAutoHandoffs(
     cwd ?? process.cwd(),

@@ -25,9 +25,10 @@ import { sanitizeBranchComponent, createWorktree } from '../../src/core/worktree
 import { sweepAssignments } from '../../src/core/assignment-sweeper.js';
 import { saveAssignment, loadAssignment, validateTransition } from '../../src/core/assignments.js';
 import { saveClaim } from '../../src/core/claims.js';
-import { createAgentRun } from '../../src/core/agentruns.js';
+import { createAgentRun, loadAgentRun, transitionAgentRun } from '../../src/core/agentruns.js';
 import { getDispatchStatus } from '../../src/core/dispatch-status.js';
 import { integrateLaneResults, getLaneResultPath } from '../../src/commands/harvest.js';
+import { startSession } from '../../src/commands/session-start.js';
 import { __agentFilesTesting } from '../../src/core/agent-files.js';
 import type { Assignment, Claim } from '../../src/core/schema.js';
 
@@ -67,6 +68,14 @@ function seedClaim(ws: TestWorkspace, id: string, overrides: Partial<Claim> = {}
   };
   saveClaim(claim, ws.dir);
   return claim;
+}
+
+/** Drop the ack sentinel of an assignment, dated `atMs`. */
+function writeAck(ws: TestWorkspace, assignmentId: string, atMs: number): void {
+  const ackPath = getRuntimeSignalPath(ws.dir, assignmentId, 'ack');
+  fs.mkdirSync(path.dirname(ackPath), { recursive: true });
+  fs.writeFileSync(ackPath, '');
+  fs.utimesSync(ackPath, new Date(atMs), new Date(atMs));
 }
 
 // ── can_b8d53d18: id prefixes ────────────────────────────────────────────────
@@ -216,16 +225,82 @@ describe('sweepAssignments implicit evidence (can_948acfd6)', () => {
 
   it('offered past TTL + ack sentinel → implicit accepted, not expired', () => {
     const offeredAt = new Date(Date.now() - 20 * MIN).toISOString();
-    seedAssignment(ws, 'asgn_ack', { status: 'offered', offered_at: offeredAt });
-    const ackPath = getRuntimeSignalPath(ws.dir, 'asgn_ack', 'ack');
-    fs.mkdirSync(path.dirname(ackPath), { recursive: true });
-    fs.writeFileSync(ackPath, '');
+    seedAssignment(ws, 'asgn_ack', { status: 'offered', offered_at: offeredAt, last_heartbeat_at: offeredAt });
+    // As in production: written once, seconds after the offer, by the spawn shell.
+    writeAck(ws, 'asgn_ack', Date.now() - 20 * MIN + 10_000);
 
     const result = sweepAssignments(ws.dir);
     assert.equal(result.expired.length, 0, 'must not expire a worker that acked');
     assert.equal(result.implicitly_advanced.length, 1);
     assert.equal(result.implicitly_advanced[0].to, 'accepted');
-    assert.equal(loadAssignment('asgn_ack', ws.dir)?.status, 'accepted');
+    const accepted = loadAssignment('asgn_ack', ws.dir);
+    assert.equal(accepted?.status, 'accepted');
+    assert.equal(accepted?.last_heartbeat_at, offeredAt, 'the sweep itself is not a sign of life');
+  });
+
+  it('offered past TTL whose only files are the checkout, older than the offer → expired', () => {
+    const wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-checkout-'));
+    try {
+      const file = path.join(wtDir, 'README.md');
+      fs.writeFileSync(file, 'checkout');
+      const beforeOffer = new Date(Date.now() - 21 * MIN);
+      fs.utimesSync(file, beforeOffer, beforeOffer);
+      const offeredAt = new Date(Date.now() - 20 * MIN).toISOString();
+      seedAssignment(ws, 'asgn_checkout', { status: 'offered', offered_at: offeredAt, worktree_path: wtDir });
+
+      sweepAssignments(ws.dir);
+      assert.equal(loadAssignment('asgn_checkout', ws.dir)?.status, 'expired');
+    } finally {
+      fs.rmSync(wtDir, { recursive: true, force: true });
+    }
+  });
+
+  it('session start: a months-old offer with an old ack expires in ONE pass, and its delivered lane can still be completed', async () => {
+    const wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-old-lane-'));
+    try {
+      const offeredMs = Date.now() - 98 * 24 * 60 * MIN;
+      const offeredAt = new Date(offeredMs).toISOString();
+      seedClaim(ws, 'clm_old', { worktree_path: wtDir });
+      seedAssignment(ws, 'asgn_old', {
+        status: 'offered', offered_at: offeredAt, last_heartbeat_at: offeredAt, claim_id: 'clm_old', worktree_path: wtDir,
+      });
+      writeAck(ws, 'asgn_old', offeredMs + 10_000);
+      const lanePath = getLaneResultPath(wtDir);
+      fs.writeFileSync(lanePath, JSON.stringify({
+        assignment_id: 'asgn_old', status: 'completed', summary: 'delivered, never reported', files_changed: ['src/x.ts'],
+      }));
+      const deliveredAt = new Date(offeredMs + 60 * MIN);
+      fs.utimesSync(lanePath, deliveredAt, deliveredAt);
+
+      await startSession({ cwd: ws.dir, maintenanceMode: 'full' });
+
+      const expired = loadAssignment('asgn_old', ws.dir);
+      assert.equal(expired?.status, 'expired');
+      assert.match(expired?.status_reason ?? '', /ack sentinel \d+s old/, 'the reason names the evidence found');
+      assert.equal(expired?.last_heartbeat_at, offeredAt, 'a dead worker must not look active');
+
+      const result = integrateLaneResults({ assignmentId: 'asgn_old', cwd: ws.dir });
+      assert.equal(result.integrated[0]?.assignment_completed, true);
+      assert.equal(loadAssignment('asgn_old', ws.dir)?.status, 'completed');
+    } finally {
+      fs.rmSync(wtDir, { recursive: true, force: true });
+    }
+  });
+
+  it('an implicit acceptance leaves a finished run untouched', () => {
+    const offeredAt = new Date(Date.now() - 20 * MIN).toISOString();
+    seedAssignment(ws, 'asgn_done_run', { status: 'offered', offered_at: offeredAt });
+    const run = createAgentRun({
+      assignment_id: 'asgn_done_run', claim_id: 'clm_hard', agent: 'claude-code', transport: 'cli_spawn',
+      scope: 'hardening-scope', description: 'finished run', status: 'running',
+    }, ws.dir);
+    transitionAgentRun(run.id, 'failed', { status_reason: 'exit code 1' }, ws.dir);
+    const before = loadAgentRun(run.id, ws.dir);
+    writeAck(ws, 'asgn_done_run', Date.now() - 20 * MIN + 10_000);
+
+    sweepAssignments(ws.dir);
+    assert.equal(loadAssignment('asgn_done_run', ws.dir)?.status, 'accepted');
+    assert.deepEqual(loadAgentRun(run.id, ws.dir), before);
   });
 
   it('offered past TTL + worktree heartbeat → implicit accepted', () => {
