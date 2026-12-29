@@ -638,11 +638,14 @@ export function enforceRuntimeNoteRetention(options: RuntimeNoteRetentionOptions
 }
 
 /**
- * One pass holds the store lock while it moves files. The bound keeps it well
- * under STORE_LOCK_TIMEOUT_MS on a slow disk (about 20 ms per handoff), so a
- * large backlog clears over a few passes instead of failing other writers.
+ * A pass moves files under the store lock, and other writers give up after
+ * STORE_LOCK_TIMEOUT_MS. It starts no new batch after this long, so a large
+ * backlog clears over a few passes whatever the speed of the disk.
  */
-const MAX_HANDOFFS_PARKED_PER_PASS = 100;
+const MAX_PARKING_LOCK_MS = 1_000;
+
+/** Handoffs moved between two looks at the clock. */
+const PARKING_BATCH_SIZE = 10;
 
 /**
  * An auto-generated handoff nobody is expected to act on any more: closed, or
@@ -708,42 +711,63 @@ export function parkServedAutoHandoffs(
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(cwd, '.brainclaw', 'gc-backups', `compact-handoffs-served-${timestamp}.jsonl`);
   fs.mkdirSync(path.dirname(backupPath), { recursive: true });
-  const parkedIds: string[] = [];
-  // Under the store lock: a mutateState running meanwhile would write back every
-  // file removed after it loaded the state.
+  let parked = 0;
+  // The lock keeps mutateState from writing back a file removed after it loaded
+  // the state. A writer that loaded before taking the lock is covered by
+  // persistState, which does not re-create a record removed since its load.
   mutate({ cwd }, () => {
-    for (const { filePath, content } of eligible.slice(0, MAX_HANDOFFS_PARKED_PER_PASS)) {
-      // Codex PR#48 finding 4: order the steps so a partial failure can never
-      // leave the source on disk AND its record already in the compaction log
-      // (which produced a duplicate compacted record on the next pass). The safe
-      // order is backup → unlink → archive:
-      //   1. backup first  — park-don't-delete safety net is written before any
-      //      removal, so the raw handoff is always recoverable.
-      //   2. unlink next    — if this throws, we do NOT archive, so no compacted
-      //      record exists for a source that is still present → no duplicate.
-      //   3. archive last   — if this throws after a successful unlink, the source
-      //      is gone (in the backup) and simply absent from compacted.jsonl; the
-      //      next pass cannot re-see it, so still no duplicate.
-      try {
-        if (fs.readFileSync(filePath, 'utf-8') !== content) continue; // changed since the scan
-        const parsed = JSON.parse(content) as Record<string, unknown>;
-        parsed._compacted_at = new Date().toISOString();
-        parsed._compaction_type = 'served-auto-handoff';
-        fs.appendFileSync(backupPath, content.trim() + '\n', 'utf-8');
-        fs.unlinkSync(filePath);
-        parkedIds.push(path.basename(filePath, '.json'));
-        fs.appendFileSync(archivePath, JSON.stringify(parsed) + '\n', 'utf-8');
-      } catch (err) {
-        logger.debug('parkServedAutoHandoffs: failed to park', err);
-      }
+    const deadline = Date.now() + MAX_PARKING_LOCK_MS;
+    for (let i = 0; i < eligible.length && Date.now() < deadline; i += PARKING_BATCH_SIZE) {
+      parked += parkHandoffBatch(eligible.slice(i, i + PARKING_BATCH_SIZE), backupPath, archivePath, cwd);
     }
-    // Without these the v2 journal still holds the parked handoffs: doctor
-    // --verify-journal reports drift and a journal-derived read revives them.
-    appendJournalRecords(parkedIds.map((id) => ({
-      action: 'delete' as const, item_type: 'handoff' as const, item_id: id, agent: 'system',
-    })), cwd);
   });
-  return { candidates: eligible.length, parked: parkedIds.length, backup_path: backupPath };
+  return { candidates: eligible.length, parked, backup_path: backupPath };
+}
+
+/**
+ * Move one batch out of the live store. The order makes a failure at any point
+ * harmless:
+ *   1. backup  — the raw handoff is recoverable before anything is removed.
+ *   2. journal — a crash after this leaves the files on disk, and the next pass
+ *      parks them again. The other way round, the v2 journal would keep handoffs
+ *      whose files are gone: drift that no later pass can see.
+ *   3. unlink  — a file that cannot be removed is not archived, so the next pass
+ *      cannot create a duplicate archive record (Codex PR#48 finding 4).
+ *   4. archive — if this fails, the content is still in the backup.
+ */
+function parkHandoffBatch(
+  batch: Array<{ filePath: string; content: string }>,
+  backupPath: string,
+  archivePath: string,
+  cwd: string,
+): number {
+  const unchanged = batch.filter(({ filePath, content }) => {
+    try {
+      return fs.readFileSync(filePath, 'utf-8') === content;
+    } catch {
+      return false; // removed since the scan
+    }
+  });
+  if (unchanged.length === 0) return 0;
+  fs.appendFileSync(backupPath, unchanged.map(({ content }) => `${content.trim()}\n`).join(''), 'utf-8');
+  appendJournalRecords(unchanged.map(({ filePath }) => ({
+    action: 'delete' as const, item_type: 'handoff' as const, item_id: path.basename(filePath, '.json'), agent: 'system',
+  })), cwd);
+  const removed = unchanged.filter(({ filePath }) => {
+    try {
+      fs.unlinkSync(filePath);
+      return true;
+    } catch (err) {
+      logger.debug('parkServedAutoHandoffs: failed to park', err);
+      return false;
+    }
+  });
+  fs.appendFileSync(archivePath, removed.map(({ content }) => `${JSON.stringify({
+    ...JSON.parse(content) as Record<string, unknown>,
+    _compacted_at: nowISO(),
+    _compaction_type: 'served-auto-handoff',
+  })}\n`).join(''), 'utf-8');
+  return removed.length;
 }
 
 /**

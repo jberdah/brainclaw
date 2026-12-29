@@ -13,6 +13,7 @@
  */
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
@@ -35,6 +36,7 @@ import { saveAssignment, loadAssignment } from '../../src/core/assignments.js';
 import { sweepAssignmentsFromList, sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../../src/core/assignment-sweeper.js';
 import { parkServedAutoHandoffs } from '../../src/core/gc-semantic.js';
 import { loadState, persistState } from '../../src/core/state.js';
+import { verifyProjectionsAgainstJournal } from '../../src/core/events/verify.js';
 import { runHygieneReport } from '../../src/commands/doctor.js';
 import type { Assignment, Handoff } from '../../src/core/schema.js';
 
@@ -301,12 +303,24 @@ describe('parkServedAutoHandoffs', () => {
     assert.equal(fs.existsSync(reviewed), false);
   });
 
-  it('clears a large backlog over several bounded passes', () => {
-    for (let i = 0; i < 101; i++) writeAutoHandoff(ws, `hnd_${i}`, 'accepted', daysAgo(45));
+  it('on a slow machine, stops early and clears the backlog over several passes', (t) => {
+    const total = 60;
+    for (let i = 0; i < total; i++) writeAutoHandoff(ws, `hnd_${i}`, 'accepted', daysAgo(45));
+    // Every look at the clock costs 300 ms.
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += 300));
+
     const first = parkServedAutoHandoffs(ws.dir, 30, false);
-    assert.deepEqual([first.candidates, first.parked], [101, 100]);
-    const second = parkServedAutoHandoffs(ws.dir, 30, false);
-    assert.deepEqual([second.candidates, second.parked], [1, 1]);
+    assert.equal(first.candidates, total);
+    assert.ok(first.parked > 0 && first.parked < total, `parked ${first.parked}`);
+
+    let left = total - first.parked;
+    while (left > 0) {
+      const { candidates, parked } = parkServedAutoHandoffs(ws.dir, 30, false);
+      assert.equal(candidates, left);
+      assert.ok(parked > 0, 'every pass makes progress');
+      left -= parked;
+    }
   });
 
   it('a writer that loaded the state before the pass does not bring the parked handoffs back', () => {
@@ -318,6 +332,52 @@ describe('parkServedAutoHandoffs', () => {
     persistState(state, ws.dir);
     assert.equal(fs.existsSync(parked), false);
     assert.deepEqual(loadState(ws.dir).open_handoffs.map((h) => h.id), ['hnd_new']);
+  });
+
+  it('a pass killed halfway leaves nothing the next one cannot repair', () => {
+    const savedMode = process.env.BRAINCLAW_JOURNAL_MODE;
+    process.env.BRAINCLAW_JOURNAL_MODE = 'dual';
+    try {
+      const ids = Array.from({ length: 8 }, (_, i) => `hnd_${i}`);
+      const state = loadState(ws.dir);
+      for (const id of ids) {
+        state.open_handoffs.push({
+          id, status: 'accepted', from: 'claude-code', to: 'reviewer', author: 'claude-code', tags: [],
+          text: `Session sess_${id} — auto-generated handoff`, created_at: daysAgo(45),
+        });
+      }
+      persistState(state, ws.dir);
+      const handoffsDir = path.join(ws.dir, '.brainclaw', 'coordination', 'handoffs');
+      const old = new Date(daysAgo(45));
+      for (const id of ids) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
+
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import path from 'node:path';
+        const { parkServedAutoHandoffs } = await import(${JSON.stringify(new URL('../../src/core/gc-semantic.js', import.meta.url).href)});
+        const unlink = fs.unlinkSync;
+        let removed = 0;
+        fs.unlinkSync = (file) => {
+          if (path.basename(file).startsWith('hnd_') && file.endsWith('.json') && ++removed > 3) process.exit(9);
+          unlink(file);
+        };
+        parkServedAutoHandoffs(process.argv[1], 30, false);
+      `, ws.dir], { encoding: 'utf-8' });
+      assert.equal(child.status, 9, child.stderr);
+      const onDisk = () => ids.filter((id) => fs.existsSync(path.join(handoffsDir, `${id}.json`)));
+      assert.equal(onDisk().length, 5);
+      assert.deepEqual(verifyProjectionsAgainstJournal(ws.dir).filter((d) => d.kind === 'missing_in_projection'), []);
+
+      assert.equal(parkServedAutoHandoffs(ws.dir, 30, false).parked, 5);
+      assert.deepEqual(onDisk(), []);
+      assert.deepEqual(verifyProjectionsAgainstJournal(ws.dir), []);
+      const backups = path.join(ws.dir, '.brainclaw', 'gc-backups');
+      const backedUp = fs.readdirSync(backups).map((f) => fs.readFileSync(path.join(backups, f), 'utf-8')).join('');
+      assert.deepEqual(ids.filter((id) => !backedUp.includes(`"${id}"`)), [], 'all are in a backup');
+    } finally {
+      if (savedMode === undefined) delete process.env.BRAINCLAW_JOURNAL_MODE;
+      else process.env.BRAINCLAW_JOURNAL_MODE = savedMode;
+    }
   });
 
   it('dryRun reports candidates without mutating', () => {
