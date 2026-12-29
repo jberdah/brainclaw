@@ -1105,15 +1105,28 @@ export interface CoordinatorClaimResult {
 }
 
 /**
+ * What decides where the work of a scope takes place: its branch, hence its
+ * worktree. Two spellings of one path ('src/core', './src/core/', 'src\core')
+ * share it, so comparing the scopes themselves would let two agents in.
+ */
+const scopePlace = (scope: string): string => sanitizeBranchComponent(scope.replace(/[\\/]+$/, ''));
+
+/** The active claim that holds the place of this scope, whichever agent has it. */
+export function findScopeHolder(scope: string, cwd?: string, exceptClaimId?: string): Claim | undefined {
+  const place = scopePlace(scope);
+  return listClaims(cwd).find(
+    (claim) => claim.status === 'active' && claim.id !== exceptClaimId && scopePlace(claim.scope) === place,
+  );
+}
+
+/**
  * Create a coordinator-owned claim with worktree isolation.
  * Encapsulates: generateClaimId + createWorktree + saveClaim + audit.
  * Used by both bclaw_dispatch and bclaw_coordinate assign/reroute.
  */
 export function createCoordinatorClaim(options: CoordinatorClaimOptions): CoordinatorClaimResult {
   // Scope lock is GLOBAL: any active claim on the same scope blocks, regardless of agent.
-  const existingScopeClaim = listClaims(options.cwd).find(
-    (claim) => claim.status === 'active' && claim.scope === options.scope,
-  );
+  const existingScopeClaim = findScopeHolder(options.scope, options.cwd);
   // Set when the reuse candidate turns out to be RELEASED under the store lock
   // (review PR#167 P1): the scope is genuinely free, so control falls through
   // to the fresh-claim path instead of handing the dispatcher a dead claim.
@@ -1226,9 +1239,7 @@ export function createCoordinatorClaim(options: CoordinatorClaimOptions): Coordi
   }
 
   const result = mutate({ cwd: options.cwd }, () => {
-    const racedScopeClaim = listClaims(options.cwd).find(
-      (claim) => claim.status === 'active' && claim.scope === options.scope,
-    );
+    const racedScopeClaim = findScopeHolder(options.scope, options.cwd);
     if (racedScopeClaim) {
       if (racedScopeClaim.agent === options.agent) {
         return {
