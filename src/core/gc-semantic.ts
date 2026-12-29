@@ -649,12 +649,15 @@ const MAX_HANDOFFS_PARKED_PER_PASS = 100;
  * accepted, which the board sets on its own once it has shown the handoff.
  */
 function isServedAutoHandoff(handoff: Partial<Handoff>): boolean {
-  const { status, text, supersedes, review } = handoff;
+  const { status, text, supersedes, narrative, plan_id, review } = handoff;
   if (status !== 'closed' && status !== 'accepted') return false;
   // Same "Session sess_ … auto-generated handoff" prefix as dedupAutoHandoffs.
   if (typeof text !== 'string' || !text.startsWith('Session sess_') || !text.includes('auto-generated handoff')) return false;
-  // A correction keeps that prefix but carries text someone wrote.
-  if (supersedes) return false;
+  // A correction and a narrative keep that prefix but carry text someone wrote.
+  if (supersedes || narrative) return false;
+  // Dispatch briefs quote it for its plan and the plans that depend on it, and
+  // the automatic review looks for it once the plan is done.
+  if (plan_id) return false;
   // A requested review still needs the handoff: its verdict is recorded by id.
   if (status === 'accepted' && review?.requested_at && !review.reviewed_at) return false;
   return true;
@@ -669,7 +672,7 @@ function isServedAutoHandoff(handoff: Partial<Handoff>): boolean {
  * them. Their content stays in `handoffs/compacted.jsonl` and in the backup.
  *
  * Human-authored handoffs stay put regardless of age (they may carry decisions
- * the agent needs), and so do open ones.
+ * the agent needs), and so do open ones and those linked to a plan.
  */
 export function parkServedAutoHandoffs(
   cwd: string,

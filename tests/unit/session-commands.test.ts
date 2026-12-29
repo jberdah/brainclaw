@@ -318,21 +318,23 @@ describe('session commands', { concurrency: false }, () => {
     process.env.BRAINCLAW_JOURNAL_MODE = 'dual';
     try {
       const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
-      const handoff = (id: string, status: 'open' | 'accepted') => ({
+      const handoff = (id: string, status: 'open' | 'accepted', narrative?: string) => ({
         id, status, from: 'claude-code', to: 'reviewer', author: 'claude-code', tags: ['auto-handoff'],
         text: `Session sess_${id} — auto-generated handoff\nCommits:\nabc123 fix`,
-        created_at: old.toISOString(), snapshot: { diff: 'diff --git a/x b/x' },
+        created_at: old.toISOString(), snapshot: { diff: 'diff --git a/x b/x' }, narrative,
       });
       const state = loadState(workspace.dir);
-      state.open_handoffs.push(handoff('hnd_accepted', 'accepted'), handoff('hnd_open', 'open'));
+      state.open_handoffs.push(
+        handoff('hnd_accepted', 'accepted'), handoff('hnd_open', 'open'), handoff('hnd_told', 'accepted', 'Do not retry X.'),
+      );
       saveState(state, workspace.dir);
       const handoffsDir = path.join(workspace.dir, '.brainclaw', 'coordination', 'handoffs');
-      for (const id of ['hnd_accepted', 'hnd_open']) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
+      for (const id of ['hnd_accepted', 'hnd_open', 'hnd_told']) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
       assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
 
       await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
 
-      assert.deepEqual(loadState(workspace.dir).open_handoffs.map((h) => h.id), ['hnd_open']);
+      assert.deepEqual(loadState(workspace.dir).open_handoffs.map((h) => h.id).sort(), ['hnd_open', 'hnd_told']);
       assert.throws(() => getEntity('handoff', 'hnd_accepted', workspace.dir), EntityNotFoundError);
       assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
       const parked = JSON.parse(fs.readFileSync(path.join(handoffsDir, 'compacted.jsonl'), 'utf-8'));

@@ -282,6 +282,8 @@ describe('parkServedAutoHandoffs', () => {
     const kept = [
       writeAutoHandoff(ws, 'hnd_human', 'accepted', daysAgo(45), false),
       writeAutoHandoff(ws, 'hnd_correction', 'accepted', daysAgo(45), true, { supersedes: 'hnd_original' }),
+      writeAutoHandoff(ws, 'hnd_narrative', 'accepted', daysAgo(45), true, { narrative: 'Tried X: it corrupts the index, do not retry.' }),
+      writeAutoHandoff(ws, 'hnd_on_a_plan', 'accepted', daysAgo(45), true, { plan_id: 'pln_1' }),
       writeAutoHandoff(ws, 'hnd_in_review', 'accepted', daysAgo(45), true, { review: { reviewer: 'codex', requested_at: daysAgo(44) } }),
       writeAutoHandoff(ws, 'hnd_recent', 'accepted', daysAgo(10)),
     ];
