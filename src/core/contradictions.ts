@@ -32,7 +32,7 @@ const NEGATION_PAIRS: Array<{ positive: string; negative: string; kind: string }
   { positive: 'required', negative: 'forbidden', kind: 'policy_pair' },
 ];
 
-const STOP_WORDS = new Set([
+export const STOP_WORDS = new Set([
   'a',
   'an',
   'and',

@@ -523,15 +523,76 @@ describe('core/context', () => {
     }, workspace.dir);
   }
 
-  it('serves items linked to a file of the target folder, and keeps the ones linked elsewhere', () => {
+  function claimAsMe(scope: string, extra: { plan_id?: string } = {}): void {
+    saveClaim({
+      id: generateClaimId(),
+      agent: workspace.currentAgent.agent_name,
+      agent_id: workspace.currentAgent.agent_id,
+      scope,
+      description: `Working on ${scope}`,
+      created_at: iso(1),
+      status: 'active',
+      ...extra,
+    }, workspace.dir);
+  }
+
+  it('serves items linked to a file of the target folder, and none linked only to the files I claimed', () => {
+    claimAsMe('docs');
     saveDecisions([
       { id: 'dec_a_elsewhere', text: 'Kept for the release', related_paths: ['docs/guide.md'] },
       { id: 'dec_b_inside', text: 'Tokens expire hourly', related_paths: ['src/auth/routes.ts'] },
       { id: 'dec_c_same', text: 'One module per provider', related_paths: ['src/auth/'] },
     ]);
 
-    const result = buildContext({ target: 'src/auth', cwd: workspace.dir, bootstrap: false });
-    assert.deepEqual(result.selected.map((item) => item.id), ['dec_c_same', 'dec_b_inside', 'dec_a_elsewhere']);
+    const result = buildContext({ target: 'src/auth', agent: workspace.currentAgent.agent_name, cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.id), ['dec_c_same', 'dec_b_inside']);
+  });
+
+  it('ranks what is linked to the target before handoffs that only list it', () => {
+    const target = 'src/billing/invoice.ts';
+    const base = { author: 'seed', tags: [], created_at: iso(200 * 24 * 60) };
+    mutateState((state) => {
+      state.known_traps.push({
+        ...base, id: 'trp_linked', text: 'Rounding twice loses a cent.', status: 'active', severity: 'high', visibility: 'shared', related_paths: [target],
+      });
+      state.active_constraints.push({ ...base, id: 'cst_linked', text: 'Totals are integers.', status: 'active', related_paths: [target] });
+      state.open_handoffs.push(...Array.from({ length: 8 }, (_, i) => ({
+        ...base, id: `hnd_${i}`, text: `Session ended. Files touched:\n- ${target}\n- README.md`, from: 'a', to: 'b', status: 'open' as const,
+      })));
+    }, workspace.dir);
+
+    const result = buildContext({ target, cwd: workspace.dir, bootstrap: false });
+    assert.equal(result.selected.length, 8);
+    assert.deepEqual(result.selected.slice(0, 2).map((item) => item.id).sort(), ['cst_linked', 'trp_linked']);
+  });
+
+  const servedFor = (target: string): string[] =>
+    buildContext({ target, cwd: workspace.dir, bootstrap: false }).selected.map((item) => item.id).sort();
+
+  it('finds the names of a target as whole words only', () => {
+    saveDecisions([
+      { id: 'dec_score', text: 'Keep the score display stable' },
+      { id: 'dec_word', text: 'The core of the product is the queue' },
+      { id: 'dec_path', text: 'Nothing under src/core/ reads the network' },
+      { id: 'dec_initial', text: 'Definitions of the initial page need a finite timeout' },
+      { id: 'dec_init', text: 'Run init twice and nothing changes' },
+    ]);
+
+    assert.deepEqual(servedFor('src/core'), ['dec_path']);
+    assert.deepEqual(servedFor('src/init.ts'), ['dec_init']);
+  });
+
+  it('wants more than one common word to tie an item to a sentence', () => {
+    saveDecisions([
+      { id: 'dec_mail', text: 'The mail queue drops a message in production' },
+      { id: 'dec_page', text: 'We render every page twice' },
+      { id: 'dec_login', text: 'The login page keeps no cookie' },
+      { id: 'dec_file', text: 'routes.ts is generated' },
+    ]);
+
+    assert.deepEqual(servedFor('fix a crash in the login page'), ['dec_login']);
+    assert.deepEqual(servedFor('fix src/auth/routes.ts first'), ['dec_file']);
+    assert.deepEqual(servedFor('login'), ['dec_login']);
   });
 
   it('does not search the text for the extension or the folder names of a target path', () => {
@@ -541,18 +602,18 @@ describe('core/context', () => {
     ]);
 
     const result = buildContext({ target: 'src/core/queue.ts', cwd: workspace.dir, bootstrap: false });
-    assert.deepEqual(result.selected.map((item) => item.id), ['dec_b_queue', 'dec_a_noise']);
-    assert.ok(!result.selected[1]!.reasons.some((reason) => reason.startsWith('text match')));
+    assert.deepEqual(result.selected.map((item) => item.id), ['dec_b_queue']);
     assert.equal(result.scoped_activity?.last_decision?.id, 'dec_b_queue');
   });
 
-  it('serves a constraint in force whatever its age, and not one that ended', () => {
-    const constraint = { author: workspace.currentAgent.agent_name, tags: [], created_at: iso(400 * 24 * 60) };
+  it('serves the constraints of the whole project for any target, but not one that ended', () => {
+    const constraint = { author: workspace.currentAgent.agent_name, tags: [], created_at: iso(120) };
     saveState({
       version: 1,
       write_version: 1,
       active_constraints: [
-        { ...constraint, id: 'cst_old', text: 'Never edit generated files', status: 'active' },
+        { ...constraint, id: 'cst_project', text: 'Never edit generated files', status: 'active' },
+        { ...constraint, id: 'cst_elsewhere', text: 'Written for operators', status: 'active', related_paths: ['docs/'] },
         { ...constraint, id: 'cst_resolved', text: 'Freeze during the migration', status: 'resolved' },
         { ...constraint, id: 'cst_past', text: 'No deploy this week', status: 'active', expires_at: iso(60) },
       ],
@@ -563,7 +624,7 @@ describe('core/context', () => {
     }, workspace.dir);
 
     const result = buildContext({ target: 'src/auth/routes.ts', cwd: workspace.dir, bootstrap: false });
-    assert.deepEqual(result.selected.map((item) => item.id), ['cst_old']);
+    assert.deepEqual(result.selected.map((item) => item.id), ['cst_project']);
   });
 
   it('ranks the newest item first when scores are equal', () => {
@@ -578,15 +639,7 @@ describe('core/context', () => {
   });
 
   it('boosts items in my claimed folder, not in a folder whose name starts the same', () => {
-    saveClaim({
-      id: generateClaimId(),
-      agent: workspace.currentAgent.agent_name,
-      agent_id: workspace.currentAgent.agent_id,
-      scope: 'src/auth',
-      description: 'Working on auth',
-      created_at: iso(1),
-      status: 'active',
-    }, workspace.dir);
+    claimAsMe('src/auth');
     saveDecisions([
       { id: 'dec_a_legacy', text: 'Frozen', related_paths: ['src/auth-legacy/routes.ts'] },
       { id: 'dec_b_auth', text: 'Active', related_paths: ['src/auth/routes.ts'] },
@@ -699,18 +752,19 @@ describe('core/context', () => {
     saveState({
       version: 1,
       write_version: 1,
-      active_constraints: [],
-      recent_decisions: [
+      active_constraints: [
         {
-          id: 'dec_workspace_parent',
+          id: 'cst_workspace_parent',
           text: 'Workspace deploy guardrail',
           created_at: iso(20),
           author: workspace.currentAgent.agent_name,
           author_id: workspace.currentAgent.agent_id,
           project_id: 'prj_ctx_test',
+          status: 'active',
           tags: ['workspace'],
         },
       ],
+      recent_decisions: [],
       known_traps: [],
       open_handoffs: [],
       plan_items: [],
@@ -751,7 +805,7 @@ describe('core/context', () => {
 
     assert.equal(result.project_id, 'prj_lodestar');
     assert.ok(result.selected.some((item) => item.id === 'dec_lodestar_child'));
-    assert.ok(result.selected.some((item) => item.id === 'dec_workspace_parent'));
+    assert.ok(result.selected.some((item) => item.id === 'cst_workspace_parent'));
     assert.equal(result.stores?.[0]?.cwd, childDir);
     assert.equal(result.stores?.[1]?.cwd, workspace.dir);
 
@@ -982,25 +1036,17 @@ describe('core/context', () => {
     assert.equal(result.plan_summary?.length, 5);
     assert.deepEqual(result.plan_summary?.[0], { id: 'pln_running', short_label: 'Plan pln_running', status: 'in_progress, medium' });
     assert.ok(!result.plan_summary?.some((plan) => plan.id === 'pln_elsewhere'));
-    assert.deepEqual(result.omitted, [{ what: 'open plans', count: 3, via: { tool: 'bclaw_context', args: { kind: 'board' } } }]);
+    assert.deepEqual(result.omitted, [{ what: 'open plans', count: 4, via: { tool: 'bclaw_context', args: { kind: 'board' } } }]);
 
     const markdown = renderContextMarkdown(result);
     assert.match(markdown, /- \[pln_running\] <plan> Plan pln_running \(in_progress, medium\)/);
-    assert.match(markdown, /- 3 open plans: bclaw_context\({"kind":"board"}\)/);
+    assert.match(markdown, /- 4 open plans: bclaw_context\({"kind":"board"}\)/);
     assert.match(renderContextPromptTemplate(result), /id=pln_running status="in_progress, medium"/);
   });
 
   it('keeps the plans I work on visible when they do not name the target', () => {
     const mine = { agent: workspace.currentAgent.agent_name, agent_id: workspace.currentAgent.agent_id };
-    saveClaim({
-      ...mine,
-      id: generateClaimId(),
-      scope: 'docs',
-      description: 'Working on docs',
-      created_at: iso(1),
-      status: 'active',
-      plan_id: 'pln_claimed',
-    }, workspace.dir);
+    claimAsMe('docs', { plan_id: 'pln_claimed' });
     createAssignment({
       agent: mine.agent,
       dispatcher_agent: 'codex',

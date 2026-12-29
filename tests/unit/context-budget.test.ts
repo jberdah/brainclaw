@@ -4,9 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runContext } from '../../src/commands/context.js';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
+import { defaultConfig, saveConfig } from '../../src/core/config.js';
 import type { ContextOmission, ContextResult } from '../../src/core/context.js';
 import type { FacadeResponse } from '../../src/core/facade-schema.js';
 import { createInstruction } from '../../src/core/instructions.js';
+import { ensureMemoryDir } from '../../src/core/io.js';
+import { saveRuntimeNote } from '../../src/core/runtime.js';
 import type { PlanItem } from '../../src/core/schema.js';
 import { mutateState } from '../../src/core/state.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
@@ -78,7 +81,7 @@ describe('context budget', () => {
     });
   }
 
-  it('drops the linked items and the constraints last, and never the best one', async () => {
+  it('drops the linked items last, and never the best one', async () => {
     const kept = await Promise.all([20_000, 9_000, 6_000, 10].map(async (maxChars) =>
       (await readContext({ maxChars })).body.selected.map((item) => item.id)));
     for (const [index, ids] of kept.entries()) {
@@ -86,6 +89,38 @@ describe('context budget', () => {
       if (ids.includes('trp_linked')) assert.ok(ids.includes('cst_linked'));
     }
     assert.deepEqual(kept.at(-1), ['cst_linked']);
+  });
+
+  it('says how to read a runtime note that was cut short', async () => {
+    const text = `invoice.ts fails on night runs. ${'What happened, at length. '.repeat(60)}`;
+    saveRuntimeNote({ id: 'rtn_long', agent: 'seed', project_id: 'prj_budget', text, created_at: new Date().toISOString(), tags: [], visibility: 'shared', note_type: 'observation' }, workspace.dir);
+    const { body } = await readContext({ maxItems: 20, budget_tokens: 3000 });
+    assert.ok(body.selected.find((item) => item.id === 'rtn_long')?.text_truncated);
+
+    const args = left(body.omitted, 'texts cut short')!.via.args;
+    assert.match(args.entity as string, /runtime_note for runtime/);
+    const { body: note } = await call('bclaw_get', { entity: 'runtime_note', id: 'rtn_long' });
+    assert.ok(JSON.stringify(note).includes(text.trim()));
+  });
+
+  it('never cuts the text of an item of a parent store, which bclaw_get does not read', async () => {
+    const previousBoundary = process.env.BRAINCLAW_STORE_BOUNDARY;
+    process.env.BRAINCLAW_STORE_BOUNDARY = workspace.dir;
+    try {
+      const app = path.join(workspace.dir, 'packages', 'app');
+      fs.mkdirSync(app, { recursive: true });
+      ensureMemoryDir(app);
+      saveConfig(defaultConfig('app', { projectId: 'prj_app' }), app);
+      for (const budget_tokens of [4000, 2500, 1000]) {
+        const { response } = await executeMcpToolCall({ name: 'bclaw_context', args: { kind: 'memory', path: TARGET, budget_tokens }, cwd: app });
+        const { selected } = response.structuredContent as unknown as ContextResult;
+        assert.ok(selected.length > 0);
+        assert.ok(selected.every((item) => item.inherited && !item.text_truncated && item.text.length > 1000), `budget ${budget_tokens}`);
+      }
+    } finally {
+      if (previousBoundary === undefined) delete process.env.BRAINCLAW_STORE_BOUNDARY;
+      else process.env.BRAINCLAW_STORE_BOUNDARY = previousBoundary;
+    }
   });
 
   it('fits the whole bclaw_work answer, compact or full', async () => {
@@ -111,7 +146,7 @@ describe('context budget', () => {
     t.mock.method(console, 'log', (line: string) => { printed.push(line); });
     runContext({ for: TARGET, cwd: workspace.dir, maxChars: 5000 });
     assert.ok(printed.join('\n').length <= 5000, `${printed.join('\n').length} characters`);
-    assert.match(printed.join('\n'), /over budget/);
+    assert.match(printed.join('\n'), /texts cut short/);
     assert.match(printed.join('\n'), /Rounding twice/);
   });
 });

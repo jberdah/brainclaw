@@ -1375,38 +1375,39 @@ function compactOpenWork(openWork: unknown): unknown {
 }
 
 const SCOPE_MEMORY_KINDS: ContextItem['section'][] = ['constraint', 'trap', 'decision'];
-const SCOPE_MEMORY_PER_KIND = 3;
+const SCOPE_MEMORY_LIMIT = 6;
 const SCOPE_MEMORY_TEXT_LIMIT = 160;
 
 /**
- * What memory says about the scope, one line per item, those linked to it by path first. An
- * item that does not name the scope is never served to fill a place.
+ * What memory says about the scope, one line per item, in the order of the ranking: those
+ * linked to it by path come first. An item that does not name the scope is never served to
+ * fill a place. The text of an inherited item is whole, as no call reads that item alone.
  */
-function scopeMemory(items: ContextItem[], target: string, project?: string) {
-  const tied = items.filter((item) => isTiedToTarget(item) && SCOPE_MEMORY_KINDS.includes(item.section));
-  const shown = SCOPE_MEMORY_KINDS
-    .flatMap((kind) => tied.filter((item) => item.section === kind).slice(0, SCOPE_MEMORY_PER_KIND))
-    .sort((a, b) => Number(isLinkedToTarget(b)) - Number(isLinkedToTarget(a)) || b.score - a.score);
+function scopeMemory(ranked: ContextItem[], target: string, project?: string) {
+  const tied = ranked.filter((item) => isTiedToTarget(item) && SCOPE_MEMORY_KINDS.includes(item.section));
+  const shown = tied.slice(0, SCOPE_MEMORY_LIMIT);
+  const left = tied.slice(SCOPE_MEMORY_LIMIT).filter(isLinkedToTarget);
   const routed = project ? { project } : {};
-  const more: ContextOmission[] = tied.length > shown.length
+  const more: ContextOmission[] = left.length > 0
     ? [{
-        what: 'other items naming this scope',
-        count: tied.length - shown.length,
-        via: { tool: 'bclaw_context', args: { kind: 'memory', path: target, ...routed } },
+        what: 'other items linked to this scope',
+        count: left.length,
+        via: { tool: 'bclaw_context', args: { kind: 'memory', path: target, maxItems: ranked.filter(isLinkedToTarget).length, ...routed } },
       }]
     : [];
   return {
     more,
-    lines: shown.map(({ id, short_label, section, text }) => {
+    lines: shown.map(({ id, short_label, section, text, inherited }) => {
       const line = text.replace(/\s+/g, ' ').trim();
       return {
         id,
         label: short_label,
         kind: section,
-        text: line.length > SCOPE_MEMORY_TEXT_LIMIT ? `${line.slice(0, SCOPE_MEMORY_TEXT_LIMIT)}…` : line,
+        text: line.length > SCOPE_MEMORY_TEXT_LIMIT && !inherited ? `${line.slice(0, SCOPE_MEMORY_TEXT_LIMIT)}…` : line,
+        ...(inherited ? { inherited } : {}),
       };
     }),
-    readFull: shown.slice(0, 1).map((first) => ({
+    readFull: shown.filter((item) => !item.inherited).slice(0, 1).map((first) => ({
       tool: 'bclaw_get',
       args: { entity: first.section, id: first.id, ...routed },
       when: 'to read an item of scope_memory in full (entity = its kind)',
@@ -1790,6 +1791,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       }
       const workReq = parseResult.data;
       const targetCwd = resolveProjectCwd(workReq.project, cwd);
+      const routedProject = targetCwd === cwd ? undefined : workReq.project;
       const useCompact = workReq.compact !== false; // default true
       const warnings: string[] = [];
       // pln#635 structured channel — populated alongside `warnings` and attached
@@ -1842,7 +1844,8 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
         }
         contextResult = buildContext({
           target: workReq.contextTarget ?? workReq.scope,
-          viaProject: workReq.project,
+          viaProject: routedProject,
+          planId: workReq.planId,
           agent: sessionResult.agent,
           cwd: targetCwd,
           sinceSession,
@@ -1962,7 +1965,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       let resultPayload: unknown = contextResult ?? null;
       let readFull: NonNullable<FacadeResponse['next_actions']> = [];
       if (useCompact && contextResult) {
-        const memory = scopeMemory(contextResult.selected, contextResult.target, workReq.project);
+        const memory = scopeMemory(contextResult.selected, contextResult.target, routedProject);
         readFull = memory.readFull;
         const omitted = [...memory.more, ...(contextResult.omitted ?? [])];
 
@@ -2158,7 +2161,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       const served = workReq.budget_tokens && contextResult
         ? fitToBudget(resultPayload as object, workReq.budget_tokens * 4, (result) => JSON.stringify(respond(result)).length, {
           path: contextResult.target,
-          project: workReq.project,
+          project: routedProject,
         })
         : resultPayload;
 

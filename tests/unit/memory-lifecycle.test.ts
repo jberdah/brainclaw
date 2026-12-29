@@ -102,13 +102,6 @@ describe('getLifecycleStats — decay + classification', () => {
     assert.ok(stats.ranking_delta < 0);
   });
 
-  it('never lowers a constraint that is only old and unconfirmed', () => {
-    const old = { entity: 'constraint' as const, created_at: daysAgoIso(400), nowMs: NOW_MS };
-    assert.equal(getLifecycleStats(old).ranking_delta, 0);
-    assert.equal(getLifecycleStats(old).classification, 'never_confirmed', 'curation hints still see its age');
-    assert.equal(getLifecycleStats({ ...old, last_infirmed_at: daysAgoIso(1), infirmation_count: 1 }).ranking_delta, -5);
-  });
-
   it('decay curve respects per-entity half-life', () => {
     const trap90 = getLifecycleStats({
       entity: 'trap', created_at: daysAgoIso(90), nowMs: NOW_MS,

@@ -232,12 +232,13 @@ function dispatchReadTool(
     // Explicit maxChars wins when both are given.
     const budgetTokens = typeof args.budget_tokens === 'number' && args.budget_tokens > 0 ? args.budget_tokens : undefined;
     const maxChars = (args.maxChars as number | undefined) ?? (budgetTokens ? budgetTokens * 4 : undefined);
+    const routedProject = cwd === ctx.sourceCwd ? undefined : args.project as string | undefined;
     const result = buildContext({
       target: args.path as string | undefined,
       // Inside dispatch the name is never 'bclaw_switch', so the raw project
       // arg is exactly the entry point's targetProjectArg.
       project: args.project as string | undefined,
-      viaProject: args.project as string | undefined,
+      viaProject: routedProject,
       agent: args.agent as string | undefined,
       host: args.host as string | undefined,
       allHosts: args.allHosts as boolean | undefined,
@@ -335,7 +336,7 @@ function dispatchReadTool(
       },
     });
     return respond(maxChars && maxChars > 0
-      ? fitToBudget(result, maxChars, (served) => JSON.stringify(respond(served)).length, { path: result.target, project: args.project as string | undefined })
+      ? fitToBudget(result, maxChars, (served) => JSON.stringify(respond(served)).length, { path: result.target, project: routedProject })
       : result);
   }
 

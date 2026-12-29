@@ -24,7 +24,8 @@ import { listCandidates } from './candidates.js';
 import { listClaims, isClaimExpired, assessClaimLiveness, type ClaimLivenessStatus } from './claims.js';
 import { listAssignments } from './assignments.js';
 import { reconcileOrphanedLoopAssignmentsFromList } from './assignment-reconciler.js';
-import { pathRelation } from './path-relation.js';
+import { STOP_WORDS } from './contradictions.js';
+import { pathRelation, textMentionsIdentifier } from './path-relation.js';
 import { listRuntimeNotes } from './runtime.js';
 import { isTrapActive, listOperationalTraps } from './traps.js';
 import { buildEstimationReport } from '../commands/estimation-report.js';
@@ -38,6 +39,8 @@ export interface ContextOptions {
   project?: string;
   /** Name the caller used to reach this project: the calls given in `omitted` repeat it. */
   viaProject?: string;
+  /** Plan the caller is about to claim. */
+  planId?: string;
   agent?: string;
   host?: string;
   allHosts?: boolean;
@@ -70,6 +73,8 @@ export interface ContextItem {
   short_label?: string;
   /** Only the start of the text is given: `bclaw_get` returns it all. */
   text_truncated?: boolean;
+  /** Comes from a store above this one, which `bclaw_get` does not read. */
+  inherited?: boolean;
   section: 'plan' | 'constraint' | 'decision' | 'trap' | 'handoff' | 'candidate' | 'runtime' | 'cross_project';
   text: string;
   tags: string[];
@@ -127,7 +132,7 @@ export interface PlanSummaryItem {
   status: string;
 }
 
-/** Something a response leaves out, and the exact call that returns it. */
+/** Something a response leaves out, and the call that reads it. */
 export interface ContextOmission {
   what: string;
   count: number;
@@ -471,6 +476,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   // Merge items from parent stores (multi-store hierarchy)
   // Primary store is storeChain[0]; parents are storeChain[1+]
   const seenIds = new Set(items.map((i) => i.id));
+  const ownCount = items.length;
   const dated = [...stateRecords(state), ...operationalTraps, ...runtimeNotes, ...pendingCandidates];
   for (const parentStore of storeChain.slice(1)) {
     try {
@@ -537,6 +543,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
       // Non-fatal: skip unreadable parent store
     }
   }
+  for (const item of items.slice(ownCount)) item.inherited = true;
 
   // Merge active claims from all parent stores for open_work visibility
   const parentStoreClaims: ReturnType<typeof listClaims> = [];
@@ -566,7 +573,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section)));
   }
 
-  const queryTerms = targetTerms(target);
+  const targetNames = namesOfTarget(target);
 
   // Agent-layer scoring: boost items related to the current agent's claims
   const agentName = agent;
@@ -581,7 +588,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   );
 
   for (const item of items) {
-    const relevance = computeRelevance(item, queryTerms, profile, target);
+    const relevance = computeRelevance(item, targetNames, profile, target);
     item.score = relevance.score;
     item.reasons = relevance.reasons;
 
@@ -645,8 +652,13 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   const age = (item: ContextItem): string => createdAt.get(item.id) ?? '';
   const scored = items
     .filter(item => item.score >= 0)
-    .sort((a, b) => b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id));
-  const selected = scored.filter((item) => item.section !== 'plan').slice(0, maxItems);
+    .sort((a, b) => Number(isLinkedToTarget(b)) - Number(isLinkedToTarget(a))
+      || b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id));
+  // A constraint without related paths applies everywhere; any other item must name the target.
+  const selected = scored
+    .filter((item) => item.section !== 'plan'
+      && (!target || isTiedToTarget(item) || (item.section === 'constraint' && !item.related_paths?.length)))
+    .slice(0, maxItems);
   const resumeSummary = buildCurrentAgentResumeSummary(contextCwd);
   const scopedActivity = buildScopedActivity({
     target,
@@ -756,13 +768,15 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   }
   const omitted: ContextOmission[] = [];
   const via = options.viaProject ? { project: options.viaProject } : {};
-  const workPlanIds = new Set([...myClaims, ...(openWork?.active_assignments ?? [])].map((work) => work.plan_id));
-  const plans = scored
-    .filter((item) => item.section === 'plan'
-      && (!target || workPlanIds.has(item.id) || item.reasons.includes(MY_PLAN) || isTiedToTarget(item)))
-    .sort((a, b) => Number(workPlanIds.has(b.id)) - Number(workPlanIds.has(a.id)));
-  if (plans.length > MAX_PLANS) {
-    omitted.push({ what: 'open plans', count: plans.length - MAX_PLANS, via: { tool: 'bclaw_context', args: { kind: 'board', ...via } } });
+  const work = [{ plan_id: options.planId }, ...myClaims, ...(openWork?.active_assignments ?? [])];
+  const workPlanIds = new Set(work.map(({ plan_id }) => plan_id));
+  const openPlans = scored.filter((item) => item.section === 'plan');
+  const plans = openPlans
+    .filter((item) => !target || workPlanIds.has(item.id) || item.reasons.includes(MY_PLAN) || isTiedToTarget(item))
+    .sort((a, b) => Number(workPlanIds.has(b.id)) - Number(workPlanIds.has(a.id)))
+    .slice(0, MAX_PLANS);
+  if (openPlans.length > plans.length) {
+    omitted.push({ what: 'open plans', count: openPlans.length - plans.length, via: { tool: 'bclaw_context', args: { kind: 'board', ...via } } });
   }
   const sessionMetrics = buildSessionMetrics({
     cwd: contextCwd,
@@ -781,8 +795,11 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     if (!available) continue;
     let count = 0;
     const serveLinked = (item: Pick<Decision, 'id' | 'text' | 'tags' | 'plan_id' | 'related_paths'>, extra?: string) => {
-      const linked = target && item.related_paths?.some((related) =>
-        pathRelation(path.relative(contextCwd, path.resolve(absolutePath, related)), target));
+      const linked = target && item.related_paths?.some((related) => {
+        const local = path.relative(contextCwd, path.resolve(absolutePath, related));
+        // Nothing but "..": this project or a folder above it.
+        return /^[./\\]*$/.test(local) || pathRelation(local, target);
+      });
       if (!linked) {
         count++;
         return;
@@ -808,7 +825,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     } catch { /* skip unavailable linked project */ }
     if (count > 0) {
       omitted.push({
-        what: `items of the linked project ${projectName}`,
+        what: `items of the linked project ${projectName} (best first, maxItems for more)`,
         count,
         via: { tool: 'bclaw_context', args: { kind: 'memory', project: projectName } },
       });
@@ -925,7 +942,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     stale_warnings: staleWarnings,
     memory_lifecycle: memoryLifecycleMetrics.total_items > 0 ? memoryLifecycleMetrics : undefined,
     plan_summary: plans.length > 0
-      ? plans.slice(0, MAX_PLANS).map(({ id, text, extra }) => ({ id, short_label: text.slice(0, 120), status: extra ?? 'unknown' }))
+      ? plans.map(({ id, text, extra }) => ({ id, short_label: text.slice(0, 120), status: extra ?? 'unknown' }))
       : undefined,
     omitted: omitted.length > 0 ? omitted : undefined,
     selected,
@@ -1895,19 +1912,35 @@ function stateRecords(state: State): Array<{ id: string; created_at: string }> {
   return [...state.plan_items, ...state.active_constraints, ...state.recent_decisions, ...state.known_traps, ...state.open_handoffs];
 }
 
+interface TargetNames {
+  names: string[];
+  /** How many of them a text must hold: one word shared with a sentence proves nothing. */
+  enough: number;
+  /** A tag may also name a folder of the target. */
+  tags: string[];
+}
+
 /**
- * Words to look for in the text of an item. A path gives its file name, that name
- * without extension, and the whole path without extension: the extension and the
- * folder names alone match almost every item, and pathRelation() scores folders.
+ * Names to look for, as whole words, in an item. A file gives its path without extension
+ * and its name with and without it. A folder gives its path only: its name alone ("core")
+ * is an ordinary word, and pathRelation() scores folders.
  */
-function targetTerms(target: string): string[] {
-  const terms = target.toLowerCase().replace(/\\/g, '/').split(/[\s,;]+/).flatMap((word) => {
+function namesOfTarget(target: string): TargetNames {
+  const words = target.toLowerCase().replace(/\\/g, '/').split(/[\s,;]+|[.:!?]+(?=\s|$)/).filter(Boolean);
+  const names = words.flatMap((word) => {
     if (!/[/.]/.test(word)) return word.split(/[^a-z0-9_-]+/);
-    const { dir, base, name } = path.posix.parse(word);
-    // Two letters ("io") are found inside most words.
-    return [path.posix.join(dir, name), base, name].filter((term) => term.length > 2);
+    const { dir, base, name, ext } = path.posix.parse(word);
+    return [path.posix.join(dir, name), ...(ext ? [base, name] : [])];
   });
-  return [...new Set(terms)].filter(Boolean);
+  const isSentence = words.length > 1;
+  const kept = [...new Set(names)].filter((name) => name && !(isSentence && (name.length < 3 || STOP_WORDS.has(name))));
+  const folders = words.filter((word) => word.includes('/')).flatMap((word) => word.split('/'));
+  return { names: kept, enough: isSentence ? Math.min(2, kept.length) : 1, tags: [...new Set([...kept, ...folders])] };
+}
+
+function namesInText(text: string, { names, enough }: TargetNames): string[] {
+  const found = names.filter((name) => textMentionsIdentifier(text, name));
+  return found.length >= enough || found.some((name) => /[/.]/.test(name)) ? found : [];
 }
 
 function normalizeContextTarget(target: string | undefined, requestedCwd: string, contextCwd: string): string {
@@ -1961,14 +1994,12 @@ function matchesScopeTarget(
     return item.related_paths.some((p) => pathRelation(p, target));
   }
 
-  const tags = (item.tags ?? []).map((tag) => tag.toLowerCase());
-  const haystack = [item.text.toLowerCase(), ...tags].join(' ');
-  // A tag may name a folder of the target; in free text that name proves nothing.
-  return targetTerms(target).some((term) => haystack.includes(term))
-    || target.toLowerCase().split(/[\\/]/).some((folder) => tags.includes(folder));
+  const targetNames = namesOfTarget(target);
+  return namesInText(item.text, targetNames).length > 0
+    || (item.tags ?? []).some((tag) => targetNames.tags.includes(tag.toLowerCase()));
 }
 
-function computeRelevance(item: ContextItem, terms: string[], profile: string, target: string): {
+function computeRelevance(item: ContextItem, targetNames: TargetNames, profile: string, target: string): {
   score: number;
   reasons: string[];
 } {
@@ -2047,25 +2078,17 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
     }
   }
 
-  if (terms.length === 0) return { score, reasons };
-
-  const text = item.text.toLowerCase();
-  const tags = item.tags.map((t) => t.toLowerCase());
-  const extra = (item.extra ?? '').toLowerCase();
-
-  for (const term of terms) {
-    if (text.includes(term)) {
-      score += 3;
-      reasons.push(`text match:${term}`);
-    }
-    if (tags.some((tag) => tag.includes(term))) {
-      score += 2;
-      reasons.push(`tag match:${term}`);
-    }
-    if (extra.includes(term)) {
-      score += 1;
-      reasons.push(`metadata match:${term}`);
-    }
+  for (const name of namesInText(item.text, targetNames)) {
+    score += 3;
+    reasons.push(`text match:${name}`);
+  }
+  for (const tag of item.tags.filter((name) => targetNames.tags.includes(name.toLowerCase()))) {
+    score += 2;
+    reasons.push(`tag match:${tag}`);
+  }
+  for (const name of targetNames.names.filter((name) => textMentionsIdentifier(item.extra ?? '', name))) {
+    score += 1;
+    reasons.push(`metadata match:${name}`);
   }
 
   return { score, reasons: uniqueReasons(reasons) };
@@ -2095,14 +2118,14 @@ const OPTIONAL_SECTIONS = [
 ] as const;
 const SHORT_TEXT = 300;
 
-type ServedItem = Pick<ContextItem, 'id' | 'text' | 'text_truncated'> & { section?: string; kind?: string; reasons?: string[] };
+type ServedItem = Pick<ContextItem, 'id' | 'text' | 'text_truncated' | 'inherited'>;
 type BudgetedAnswer = Partial<Omit<ContextResult, 'selected'>> & { selected?: ServedItem[]; scope_memory?: ServedItem[] };
 
 /**
  * Makes a whole answer fit `maxChars`, as measured by `sizeOf`. What leaves, in order: the
- * end of long texts, the optional sections, the items not linked to the target by path, the
- * plans and the open work, then the linked items and the constraints. Instructions, warnings
- * and the best item always stay. `omitted` says what left and how to read it.
+ * end of long texts, the optional sections, the changed items, the plans and the open work,
+ * then the items. Texts and items leave from the last one up. Instructions, warnings and the
+ * best item always stay. `omitted` says what left and how to read it.
  */
 export function fitToBudget<T extends object>(
   answer: T,
@@ -2113,13 +2136,9 @@ export function fitToBudget<T extends object>(
   const full = answer as BudgetedAnswer;
   const list = full.scope_memory ? 'scope_memory' : 'selected';
   const items = full[list] ?? [];
-  // The items of scope_memory all name the scope and carry no reasons: their order decides.
-  const closeness = ({ section, kind, reasons }: ServedItem): number => {
-    if ((section ?? kind) === 'constraint') return 2;
-    return !reasons || isLinkedToTarget({ reasons }) ? 1 : 0;
-  };
-  const lastFirst = [...items].reverse().sort((a, b) => closeness(a) - closeness(b));
-  const isLong = ({ text }: ServedItem): boolean => text.length > SHORT_TEXT;
+  const lastFirst = [...items].reverse();
+  // No call reads the rest of an inherited text.
+  const isLong = ({ text, inherited }: ServedItem): boolean => text.length > SHORT_TEXT && !inherited;
 
   type Cut = (draft: BudgetedAnswer) => void;
   const editItem = (target: ServedItem, edited: (item: ServedItem) => ServedItem[]): Cut => (draft) => {
@@ -2135,19 +2154,14 @@ export function fitToBudget<T extends object>(
     draft.context_diff &&= { ...draft.context_diff, changed_items: edited(draft.context_diff.changed_items ?? []) };
   };
 
-  const others = lastFirst.filter((item) => closeness(item) === 0);
-  const linked = lastFirst.filter((item) => closeness(item) > 0);
-  const best = lastFirst.at(-1);
   const changes = full.context_diff?.changed_items ?? [];
   const cuts: Cut[] = [
-    ...others.filter(isLong).map(shorten),
+    ...lastFirst.filter(isLong).map(shorten),
     editChanges((items) => items.map((item) => ({ ...item, text: item.text.slice(0, 120) }))),
     ...OPTIONAL_SECTIONS.map(leave),
-    ...others.filter((item) => item !== best).map(drop),
-    ...linked.filter(isLong).map(shorten),
     ...changes.map(() => editChanges((items) => items.slice(0, -1))),
     ...(['plan_summary', 'open_work'] as const).map(leave),
-    ...linked.filter((item) => item !== best).map(drop),
+    ...lastFirst.slice(0, -1).map(drop),
   ];
 
   const build = (count: number): T => {
@@ -2164,7 +2178,7 @@ export function fitToBudget<T extends object>(
       {
         what: 'texts cut short (text_truncated)',
         count: draft[list]?.filter((item) => item.text_truncated).length ?? 0,
-        via: { tool: 'bclaw_get', args: { entity: '<section>', id: '<id>', ...project } },
+        via: { tool: 'bclaw_get', args: { entity: '<section, or runtime_note for runtime>', id: '<id>', ...project } },
       },
       {
         what: 'changed items over budget',

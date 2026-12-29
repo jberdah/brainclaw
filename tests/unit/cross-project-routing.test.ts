@@ -158,7 +158,7 @@ describe('cross-project routing for facade tools', () => {
     const local = await read({ kind: 'memory', path: 'src/api.ts' });
     assert.deepEqual(local.cross_project_items?.map((item) => item.id), ['dec_contract']);
     assert.deepEqual(local.omitted, [{
-      what: 'items of the linked project project-b',
+      what: 'items of the linked project project-b (best first, maxItems for more)',
       count: 8,
       via: { tool: 'bclaw_context', args: { kind: 'memory', project: 'project-b' } },
     }]);
@@ -170,5 +170,29 @@ describe('cross-project routing for facade tools', () => {
     assert.deepEqual(linked.omitted, [{
       what: 'open plans', count: 1, via: { tool: 'bclaw_context', args: { kind: 'board', project: 'project-b' } },
     }]);
+  });
+
+  it('serves an item a linked project ties to this whole project, also when this project is named', async () => {
+    const intoA = path.relative(workspaceB.dir, workspaceA.dir);
+    const constraint = { author: 'codex', created_at: new Date().toISOString(), tags: [], status: 'active' as const };
+    mutateState((state) => {
+      state.active_constraints.push(
+        { ...constraint, id: 'cst_project', text: 'It must not import our internals', related_paths: [intoA] },
+        { ...constraint, id: 'cst_above', text: 'One version for all packages', related_paths: [path.join(intoA, '..')] },
+        { ...constraint, id: 'cst_folder', text: 'The api is frozen', related_paths: [path.join(intoA, 'src')] },
+        { ...constraint, id: 'cst_docs', text: 'The docs are generated', related_paths: [path.join(intoA, 'docs')] },
+      );
+    }, workspaceB.dir);
+
+    for (const project of [undefined, 'project-a']) {
+      const outcome = await executeMcpToolCall({
+        name: 'bclaw_context', args: { kind: 'memory', path: 'src/api.ts', ...(project ? { project } : {}) }, cwd: workspaceA.dir,
+      });
+      const served = outcome.response.structuredContent as unknown as ContextResult;
+      assert.deepEqual(served.cross_project_items?.map((item) => item.id).sort(), ['cst_above', 'cst_folder', 'cst_project'], `project: ${project}`);
+      assert.equal(served.omitted?.[0].count, 1);
+      const work = await callTool('bclaw_work', { intent: 'consult', scope: 'src/api.ts', compact: false, ...(project ? { project } : {}) }, workspaceA.dir);
+      assert.equal((work.result as ContextResult).cross_project_items?.length, 3, `project: ${project}`);
+    }
   });
 });

@@ -22,7 +22,7 @@ That now also includes Brainclaw's own install channel state: `bclaw_context({ k
 
 The default dynamic workflow is:
 
-1. `bclaw_work` to start the session and load the relevant context in one call (returns compact payload by default — pass `compact: false` for the full context result). Its `scope_memory` gives one line for each of the constraints, traps and decisions that name the scope, at most 3 of each; `next_actions` has the call to read one in full
+1. `bclaw_work` to start the session and load the relevant context in one call (returns compact payload by default — pass `compact: false` for the full context result). Its `scope_memory` gives one line for each of the constraints, traps and decisions that name the scope, at most 6, those linked to it by path first; `next_actions` has the call to read one in full
 2. `bclaw_context({ kind: "execution" })` early when the agent needs local tooling signals or package update visibility
 3. `bclaw_context({ kind: "memory" })`, `bclaw_context({ kind: "board" })`, or `bclaw_context({ kind: "delta" })` when the target path changes or full memory is needed beyond the compact summary
 4. `bclaw_code_brief({ target })` / `bclaw_code_find({ query })` before editing unfamiliar code — get a ranked reading list (with related decisions/traps) and locate symbols from the Code Map instead of grepping blind. Use `bclaw_code_impact({ target, depth: 2 })` when you need an explainable local blast radius; its `tests_for` separates resolved imports from low-confidence filename suggestions. Use `bclaw_code_export({ target, direction, depth, maxNodes, maxEdges })` when you need a compact bounded subgraph; every returned edge keeps `kind`, `source`, and `confidence`, and `format: 'mermaid'` is projected from that same JSON model. A `missing_index` badge means run `bclaw_code_refresh` first. See [code map](../code-map.md)
@@ -317,10 +317,11 @@ bclaw_context({ kind: 'memory', project: 'web-app' })
 ```
 
 The memory of a linked project is served on demand. A context read without
-`project` counts its items in `omitted`, with the call that reads them. It
-serves only those whose `related_paths` lead from the linked project into
-this one and relate to the target (`cross_project_items`). Signals sent to
-this project are not concerned: read them with
+`project` counts its items in `omitted`, with the call that reads the best
+ones (add `maxItems` for more). It serves only those whose `related_paths`
+lead from the linked project into this one and relate to the target
+(`cross_project_items`). Signals sent to this project are not concerned:
+read them with
 `bclaw_context({ kind: 'cross_project' })` or on the board.
 
 Identity (`author` / `agent`) is resolved from the **source** project's
