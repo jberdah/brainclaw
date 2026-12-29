@@ -316,6 +316,13 @@ bclaw_update({ entity: 'plan', id: 'pln_abc', patch: { priority: 'high' }, proje
 bclaw_context({ kind: 'memory', project: 'web-app' })
 ```
 
+The memory of a linked project is served on demand. A context read without
+`project` counts its items in `omitted`, with the call that reads them. It
+serves only those whose `related_paths` lead from the linked project into
+this one and relate to the target (`cross_project_items`). Signals sent to
+this project are not concerned: read them with
+`bclaw_context({ kind: 'cross_project' })` or on the board.
+
 Identity (`author` / `agent`) is resolved from the **source** project's
 agent registry — an agent does not need to be registered in the target
 to write into it. Audit log entries land in the **target** project.

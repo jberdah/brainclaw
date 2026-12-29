@@ -1842,6 +1842,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
         }
         contextResult = buildContext({
           target: workReq.contextTarget ?? workReq.scope,
+          viaProject: workReq.project,
           agent: sessionResult.agent,
           cwd: targetCwd,
           sinceSession,

@@ -89,7 +89,7 @@ export const MCP_READ_TOOLS = [
         explain: { type: 'boolean', description: 'Include ranking reasons (memory kind, markdown format).' },
         compactTemplate: { type: 'boolean', description: 'Use compact template (memory kind, format=template).' },
         includeAgentTooling: { type: 'boolean', description: 'Include agent tooling signals (execution kind).' },
-        project: { type: 'string', description: 'Optional: name of a linked project to read context from. Defaults to the current project. Accepts cross_project_links and workspace store-chain children.' },
+        project: { type: 'string', description: 'Optional: name of a linked project to read context from. Defaults to the current project, which only counts the items of its linked projects (in `omitted`). Accepts cross_project_links and workspace store-chain children.' },
         budget_tokens: { type: 'number', description: 'Approximate token budget for the payload (~4 chars/token). memory kind: relevance-ranked item fill; board kind: arrays bounded by size.' },
       },
       required: ['kind'],

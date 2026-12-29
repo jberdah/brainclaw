@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
+import type { ContextResult } from '../../src/core/context.js';
 import type { FacadeResponse } from '../../src/core/facade-schema.js';
 import { loadConfig, saveConfig } from '../../src/core/config.js';
 import { listClaims } from '../../src/core/claims.js';
 import { loadAllSessions } from '../../src/core/identity.js';
 import { openLoop } from '../../src/core/loops/index.js';
+import type { PlanItem } from '../../src/core/schema.js';
+import { mutateState } from '../../src/core/state.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 async function callTool(
@@ -130,5 +134,41 @@ describe('cross-project routing for facade tools', () => {
       loadAllSessions(workspaceA.dir).some((session) => session.session_id === localWorkResponse.session_id),
       'work without project should store its session in A',
     );
+  });
+
+  it('counts the items of a linked project and serves them on demand', async () => {
+    const base = { author: 'codex', created_at: new Date().toISOString(), tags: [] };
+    const intoA = path.relative(workspaceB.dir, path.join(workspaceA.dir, 'src', 'api.ts'));
+    mutateState((state) => {
+      state.recent_decisions.push(
+        { ...base, id: 'dec_own_file', text: 'Same file name, other project', related_paths: ['src/api.ts'] },
+        { ...base, id: 'dec_contract', text: 'We call api.ts with version 2', related_paths: [intoA] },
+      );
+      state.active_constraints.push({ ...base, id: 'cst_other', text: 'Ship on Monday', status: 'active' });
+      state.plan_items.push(...Array.from({ length: 6 }, (_, i): PlanItem => ({
+        ...base, id: `pln_${i}`, text: `Plan ${i}`, status: 'todo', priority: 'medium', depends_on: [], updated_at: base.created_at,
+      } as PlanItem)));
+    }, workspaceB.dir);
+    const read = async (args: Record<string, unknown>) => {
+      const outcome = await executeMcpToolCall({ name: 'bclaw_context', args, cwd: workspaceA.dir });
+      assert.equal(outcome.response.isError, false);
+      return outcome.response.structuredContent as unknown as ContextResult;
+    };
+
+    const local = await read({ kind: 'memory', path: 'src/api.ts' });
+    assert.deepEqual(local.cross_project_items?.map((item) => item.id), ['dec_contract']);
+    assert.deepEqual(local.omitted, [{
+      what: 'items of the linked project project-b',
+      count: 8,
+      via: { tool: 'bclaw_context', args: { kind: 'memory', project: 'project-b' } },
+    }]);
+
+    // The call given returns them, and what it leaves out is read in that project too.
+    const linked = await read(local.omitted![0].via.args);
+    assert.deepEqual(linked.selected.map((item) => item.id).sort(), ['cst_other', 'dec_contract', 'dec_own_file']);
+    assert.equal(linked.plan_summary?.length, 5);
+    assert.deepEqual(linked.omitted, [{
+      what: 'open plans', count: 1, via: { tool: 'bclaw_context', args: { kind: 'board', project: 'project-b' } },
+    }]);
   });
 });

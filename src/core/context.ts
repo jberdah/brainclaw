@@ -29,13 +29,15 @@ import { listRuntimeNotes } from './runtime.js';
 import { isTrapActive, listOperationalTraps } from './traps.js';
 import { buildEstimationReport } from '../commands/estimation-report.js';
 import { detectStaleness, type StalenessWarning } from './staleness.js';
-import type { Claim, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy, State } from './schema.js';
+import type { Claim, Decision, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy, State } from './schema.js';
 
 export const CONTEXT_SCHEMA_VERSION = '1.2';
 
 export interface ContextOptions {
   target?: string;
   project?: string;
+  /** Name the caller used to reach this project: the calls given in `omitted` repeat it. */
+  viaProject?: string;
   agent?: string;
   host?: string;
   allHosts?: boolean;
@@ -753,13 +755,14 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     }
   }
   const omitted: ContextOmission[] = [];
+  const via = options.viaProject ? { project: options.viaProject } : {};
   const workPlanIds = new Set([...myClaims, ...(openWork?.active_assignments ?? [])].map((work) => work.plan_id));
   const plans = scored
     .filter((item) => item.section === 'plan'
       && (!target || workPlanIds.has(item.id) || item.reasons.includes(MY_PLAN) || isTiedToTarget(item)))
     .sort((a, b) => Number(workPlanIds.has(b.id)) - Number(workPlanIds.has(a.id)));
   if (plans.length > MAX_PLANS) {
-    omitted.push({ what: 'open plans', count: plans.length - MAX_PLANS, via: { tool: 'bclaw_context', args: { kind: 'board' } } });
+    omitted.push({ what: 'open plans', count: plans.length - MAX_PLANS, via: { tool: 'bclaw_context', args: { kind: 'board', ...via } } });
   }
   const sessionMetrics = buildSessionMetrics({
     cwd: contextCwd,
@@ -771,41 +774,45 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     runtimeNotes,
   });
 
-  // Cross-project items (subscriber links — read-only, always injected, bypass scoring)
+  // Items of a linked project come on demand. Its paths are its own: only one that leads
+  // into this project links an item to the target.
   const crossProjectItems: ContextItem[] = [];
-  for (const link of resolveCrossProjectLinks(contextCwd)) {
-    if (!link.available) continue;
+  for (const { available, absolutePath, projectName } of options.viaProject ? [] : resolveCrossProjectLinks(contextCwd)) {
+    if (!available) continue;
+    let count = 0;
+    const serveLinked = (item: Pick<Decision, 'id' | 'text' | 'tags' | 'plan_id' | 'related_paths'>, extra?: string) => {
+      const linked = target && item.related_paths?.some((related) =>
+        pathRelation(path.relative(contextCwd, path.resolve(absolutePath, related)), target));
+      if (!linked) {
+        count++;
+        return;
+      }
+      crossProjectItems.push({
+        id: item.id, section: 'cross_project', text: item.text,
+        tags: item.tags, score: 0, reasons: [], from_project: projectName,
+        plan_id: item.plan_id, extra,
+      });
+    };
     try {
-      const linkedState = loadCrossProjectState(link.absolutePath);
-      for (const p of linkedState.plan_items.filter((plan) => plan.status !== 'done' && plan.status !== 'dropped')) {
-        crossProjectItems.push({
-          id: p.id, section: 'cross_project', text: `[plan] ${p.text}`,
-          tags: p.tags, score: 0, reasons: [], from_project: link.projectName,
-          extra: `${p.status}, ${p.priority}`,
-        });
+      const linkedState = loadCrossProjectState(absolutePath);
+      for (const { id, text, tags, status, priority, related_paths } of linkedState.plan_items) {
+        if (status !== 'done' && status !== 'dropped') {
+          serveLinked({ id, text: `[plan] ${text}`, tags, related_paths }, `${status}, ${priority}`);
+        }
       }
-      for (const d of linkedState.recent_decisions) {
-        crossProjectItems.push({
-          id: d.id, section: 'cross_project', text: d.text,
-          tags: d.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: d.plan_id,
-        });
-      }
-      for (const c of linkedState.active_constraints.filter((constraint) => isTrapActive(constraint))) {
-        crossProjectItems.push({
-          id: c.id, section: 'cross_project', text: c.text,
-          tags: c.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: c.plan_id,
-        });
-      }
-      for (const t of linkedState.known_traps.filter((trap) => isTrapActive(trap))) {
-        crossProjectItems.push({
-          id: t.id, section: 'cross_project', text: t.text,
-          tags: t.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: t.plan_id,
-        });
-      }
+      [
+        ...linkedState.recent_decisions,
+        ...linkedState.active_constraints.filter((constraint) => isTrapActive(constraint)),
+        ...linkedState.known_traps.filter((trap) => isTrapActive(trap)),
+      ].forEach((item) => serveLinked(item));
     } catch { /* skip unavailable linked project */ }
+    if (count > 0) {
+      omitted.push({
+        what: `items of the linked project ${projectName}`,
+        count,
+        via: { tool: 'bclaw_context', args: { kind: 'memory', project: projectName } },
+      });
+    }
   }
 
   // Staleness detection: non-blocking, capped at 5 warnings to keep context lean.

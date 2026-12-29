@@ -236,6 +236,7 @@ function dispatchReadTool(
       // Inside dispatch the name is never 'bclaw_switch', so the raw project
       // arg is exactly the entry point's targetProjectArg.
       project: args.project as string | undefined,
+      viaProject: args.project as string | undefined,
       agent: args.agent as string | undefined,
       host: args.host as string | undefined,
       allHosts: args.allHosts as boolean | undefined,
