@@ -432,6 +432,52 @@ describe('code-map related memory (spec §11)', () => {
     assert.equal(out[0]!.id, 'm#strong', 'strongest match ranked first');
   });
 
+  it('ranks what names the target above what only shares its neighbours, symbols or imports', async () => {
+    const root = tmpProject();
+    fixture(root);
+    await refreshAll(root);
+    const item = (id: string, text: string, related_paths: string[] = []): RelatedMemoryItem => ({
+      id, kind: 'trap', text, tags: [], related_paths,
+    });
+    const memory = [
+      item('trp_a', 'useAuth, useAuth.ts and src/hooks/useAuth.ts belong together.', ['src/hooks/useAuth.ts', 'src/app/Header.tsx']),
+      item('trp_y', 'App.tsx must stay free of providers.'),
+      item('trp_z', 'Keep the shell thin.', ['src/app/App.tsx']),
+    ];
+
+    for (const target of ['src/app/App.tsx', 'App']) {
+      const brief = await backend(root, () => memory).brief({ target, cwd: root });
+      assert.deepEqual(brief.related_memory.map((m) => m.id), ['trp_z', 'trp_y', 'trp_a'], target);
+    }
+  });
+
+  it('attaches memory linked to a target file that has no indexed symbol', async () => {
+    const root = tmpProject();
+    fixture(root);
+    await refreshAll(root);
+    const memory: RelatedMemoryItem[] = [
+      { id: 'dec_doc', kind: 'decision', text: 'Written for operators.', tags: [], related_paths: ['docs/guide.md'] },
+    ];
+    const brief = await backend(root, () => memory).brief({ target: 'docs/guide.md', cwd: root });
+    assert.deepEqual(brief.related_memory.map((m) => m.id), ['dec_doc']);
+  });
+
+  it('breaks equal scores with the newest memory', () => {
+    const items: RelatedMemoryItem[] = [
+      { id: 'm#a', kind: 'trap', text: 'old', tags: [], related_paths: ['src/a.ts'], created_at: '2026-01-01T00:00:00Z' },
+      { id: 'm#b', kind: 'trap', text: 'new', tags: [], related_paths: ['src/a.ts'], created_at: '2026-06-01T00:00:00Z' },
+    ];
+    assert.deepEqual(attachRelatedMemory(items, ['src/a.ts'], []).map((m) => m.id), ['m#b', 'm#a']);
+  });
+
+  it('does not take a longer file name for a mention of the target', () => {
+    const items: RelatedMemoryItem[] = [
+      { id: 'm#other', kind: 'trap', text: 'release-claims.ts runs from a git hook', tags: [], related_paths: [] },
+      { id: 'm#target', kind: 'trap', text: 'claims.ts holds the lock', tags: [], related_paths: [] },
+    ];
+    assert.deepEqual(attachRelatedMemory(items, ['src/core/claims.ts'], []).map((m) => m.id), ['m#target']);
+  });
+
   it('matches by literal file-path mention in memory text', () => {
     const items: RelatedMemoryItem[] = [
       {

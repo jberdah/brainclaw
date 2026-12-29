@@ -618,6 +618,8 @@ export const RELATED_MEMORY_CAP = 5;
 interface ScoredMemory {
   item: RelatedMemoryItem;
   score: number;
+  /** The item names the target itself, not only a neighbour, a symbol or an import of its file. */
+  direct: boolean;
 }
 
 const MEMORY_JOIN_MIN_IDENTIFIER_LENGTH = 4;
@@ -653,11 +655,12 @@ function escapeRegExp(text: string): string {
 /**
  * Identifier-aware, case-insensitive text match. The surrounding guards keep
  * `Auth` from matching `author`, while still matching `ENTITY_REGISTRY` in a
- * prose trap written as `entity_registry`.
+ * prose trap written as `entity_registry`. A leading `-` counts as part of the
+ * name: `release-claims.ts` is not a mention of `claims.ts`.
  */
 function textMentionsIdentifier(text: string, identifier: string): boolean {
   const escaped = escapeRegExp(identifier);
-  return new RegExp(`(^|[^A-Za-z0-9_$])${escaped}(?=$|[^A-Za-z0-9_$])`, 'i').test(text);
+  return new RegExp(`(^|[^A-Za-z0-9_$-])${escaped}(?=$|[^A-Za-z0-9_$])`, 'i').test(text);
 }
 
 function isLifecycleMemoryKind(kind: string): kind is MemoryLifecycleEntity {
@@ -713,16 +716,26 @@ function describeMemoryFreshness(item: RelatedMemoryItem): RelatedMemoryFreshnes
 /**
  * Match memory items to a set of candidate file paths + the query symbol name
  * by (spec §11): related_paths, tags, or a literal file-path mention in the
- * memory text. Returns the top `RELATED_MEMORY_CAP` by relevance.
+ * memory text. Returns the top `RELATED_MEMORY_CAP`: items naming the target or a
+ * file defining it first, then by relevance, then newest first.
  */
 export function attachRelatedMemory(
   items: RelatedMemoryItem[],
   paths: string[],
   symbolNames: string[],
   importNames: string[] = [],
+  target = '',
+  definingPaths: Iterable<string> = [],
 ): RelatedMemoryItem[] {
   const pathSet = new Set(paths.map((p) => p.replace(/\\/g, '/')));
   const baseNames = new Set(paths.map((p) => path.basename(p)));
+  const targetPaths = new Set(definingPaths);
+  const targetNames = new Set([...targetPaths].map((p) => path.basename(p)));
+  // A file without any indexed symbol is absent from the reading list, not from memory.
+  if (looksLikePathTarget(target)) {
+    pathSet.add(target.replace(/\\/g, '/'));
+    targetPaths.add(target.replace(/\\/g, '/'));
+  }
   const symLower = new Set(symbolNames.map((s) => s.toLowerCase()));
   const symbolTerms = memoryJoinTerms(symbolNames);
   const importTerms = memoryJoinTerms(importNames);
@@ -730,12 +743,14 @@ export function attachRelatedMemory(
   const scored: ScoredMemory[] = [];
   for (const item of items) {
     let score = 0;
+    let direct = false;
     const sources = new Set<RelatedMemoryMatchSource>();
     // related_paths — strongest signal.
     for (const rp of item.related_paths ?? []) {
       const norm = rp.replace(/\\/g, '/');
       if (pathSet.has(norm)) {
         score += 5;
+        direct ||= targetPaths.has(norm);
         sources.add('related_path');
       } else if (baseNames.has(path.basename(norm))) {
         score += 3;
@@ -751,8 +766,9 @@ export function attachRelatedMemory(
       }
     }
     for (const bn of baseNames) {
-      if (text.includes(bn)) {
+      if (textMentionsIdentifier(text, bn)) {
         score += 1;
+        direct ||= targetNames.has(bn);
         sources.add('path_basename_mention');
       }
     }
@@ -795,10 +811,14 @@ export function attachRelatedMemory(
       scored.push({
         item: { ...item, match_evidence: evidence, memory_freshness: describeMemoryFreshness(item) },
         score,
+        direct: direct || (target !== '' && textMentionsIdentifier(text, target)),
       });
     }
   }
-  scored.sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id));
+  scored.sort((a, b) => Number(b.direct) - Number(a.direct)
+    || b.score - a.score
+    || (b.item.created_at ?? '').localeCompare(a.item.created_at ?? '')
+    || a.item.id.localeCompare(b.item.id));
   return scored.slice(0, RELATED_MEMORY_CAP).map((s) => s.item);
 }
 
@@ -1286,7 +1306,9 @@ export function brief(
   // Related memory (spec §11): match by the candidate paths + symbol names.
   const candidatePaths = capped.map((f) => f.path);
   const symbolNames = r.memorySymbolNames.length > 0 ? r.memorySymbolNames : [target];
-  const related = attachRelatedMemory(memoryReader(ctx), candidatePaths, symbolNames, r.memoryImportNames);
+  const related = attachRelatedMemory(
+    memoryReader(ctx), candidatePaths, symbolNames, r.memoryImportNames, target, r.definingPaths,
+  );
   const suggested = attachMemoryIds(capped, related, r.definingPaths);
 
   const badge = deriveBadge(r.base, acc, checker.exhausted, capped.length > 0, r.emptyRanked);

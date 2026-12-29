@@ -15,6 +15,8 @@
  */
 import { listEntities } from '../entity-operations.js';
 import type { EntityName } from '../entity-registry.js';
+import type { Trap } from '../schema.js';
+import { isTrapActive } from '../traps.js';
 import type { MemoryReader, QueryContext, RelatedMemoryItem } from './query.js';
 
 /** Entity kinds carrying path/tag context useful to a code-scope brief (spec §11). */
@@ -38,6 +40,14 @@ function optionalCount(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
+/** A brief shows no status, so a record that no longer applies would read as current advice. */
+function isInForce(kind: EntityName, item: Record<string, unknown>): boolean {
+  if (kind === 'plan') return item.status !== 'done' && item.status !== 'dropped';
+  if (kind === 'decision') return item.outcome !== 'rejected';
+  // Constraints and traps share the same status values and expires_at field.
+  return isTrapActive(item as Trap);
+}
+
 function toRelatedMemoryItem(kind: EntityName, item: Record<string, unknown>): RelatedMemoryItem {
   return {
     id: typeof item.id === 'string' ? item.id : '',
@@ -58,18 +68,21 @@ function toRelatedMemoryItem(kind: EntityName, item: Record<string, unknown>): R
 }
 
 /**
- * Production `MemoryReader`: read decisions/traps/constraints/plans for the
- * project at `ctx.cwd` via the canonical entity read path. Best-effort — a read
- * failure for one kind never breaks a brief; it simply contributes no memory.
+ * Production `MemoryReader`: read every decision/trap/constraint/plan in force
+ * for the project at `ctx.cwd` via the canonical entity read path. Best-effort — a
+ * read failure for one kind never breaks a brief; it simply contributes no memory.
+ *
+ * `legacy` provenance only says a record predates provenance tracking, not that it
+ * stopped applying, so those records stay.
  */
 export const defaultMemoryReader: MemoryReader = (ctx: QueryContext): RelatedMemoryItem[] => {
   const cwd = ctx.cwd ?? process.cwd();
   const out: RelatedMemoryItem[] = [];
   for (const kind of MEMORY_ENTITY_KINDS) {
     try {
-      const result = listEntities(kind, cwd, { includeLegacy: true });
-      for (const raw of result.items) {
-        out.push(toRelatedMemoryItem(kind, raw as Record<string, unknown>));
+      const result = listEntities(kind, cwd, { includeLegacy: true, limit: Number.MAX_SAFE_INTEGER });
+      for (const raw of result.items as Record<string, unknown>[]) {
+        if (isInForce(kind, raw)) out.push(toRelatedMemoryItem(kind, raw));
       }
     } catch {
       // best-effort: a brief never fails because one memory kind couldn't load.
