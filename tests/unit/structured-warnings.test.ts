@@ -94,19 +94,31 @@ describe('structured warnings — legacy parity (byte-identical `warnings`)', ()
 });
 
 describe('structured warnings — the payoff: an actionable recovery path', () => {
-  it('scope_already_claimed names the two calls that resolve it', () => {
-    const w = scopeAlreadyClaimedWarning({ scope: 'src/auth', existingAgent: 'codex', existingClaimId: 'clm_z' });
-    assert.deepEqual(w.next_actions?.map((a) => a.tool), ['bclaw_get', 'bclaw_coordinate']);
+  it('scope_already_claimed names the calls that resolve it', () => {
+    const conflict = { scope: 'src/auth', existingAgent: 'codex', existingClaimId: 'clm_z' };
     // The inspect action must target the ACTUAL conflicting claim, not a generic list.
-    assert.equal((w.next_actions![0].args as Record<string, unknown>).id, 'clm_z');
-    assert.equal((w.next_actions![1].args as Record<string, unknown>).intent, 'reroute');
+    assert.deepEqual(
+      scopeAlreadyClaimedWarning({ ...conflict, project: 'linked' }).next_actions?.map((a) => [a.tool, a.args]),
+      [['bclaw_get', { entity: 'claim', id: 'clm_z', project: 'linked' }]],
+      'a reroute is proposed only when the caller found that nobody is at work',
+    );
+    const reroute = { intent: 'reroute', task: 'the requested work', scope: 'src/auth' };
+    const w = scopeAlreadyClaimedWarning({ ...conflict, existingAssignmentId: 'asgn_z', reroute });
+    assert.deepEqual(w.next_actions?.map((a) => [a.tool, a.args]), [
+      ['bclaw_dispatch_status', { target_id: 'asgn_z' }],
+      ['bclaw_coordinate', reroute],
+    ]);
   });
 
   it('every warning-borne next_action is callable against its real inputSchema', () => {
     const builders = [
       agentValidationFailedWarning({ agent: 'x', code: 'c', reason: 'r' }),
       planAlreadyAssignedWarning({ planId: 'p', existingAgent: 'a' }),
-      scopeAlreadyClaimedWarning({ scope: 's', existingAgent: 'a', existingClaimId: 'clm_1' }),
+      scopeAlreadyClaimedWarning({ scope: 's', existingAgent: 'a', existingClaimId: 'clm_1', project: 'p' }),
+      scopeAlreadyClaimedWarning({
+        scope: 's', existingAgent: 'a', existingClaimId: 'clm_1', existingAssignmentId: 'asgn_1',
+        reroute: { intent: 'reroute', task: 't', scope: 's' },
+      }),
     ];
     const actions = builders.flatMap((b) => b.next_actions ?? []);
     assert.ok(actions.length >= 4, 'the builders must actually carry recovery paths');

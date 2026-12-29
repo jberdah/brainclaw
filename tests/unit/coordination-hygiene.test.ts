@@ -38,6 +38,7 @@ import { parkServedAutoHandoffs } from '../../src/core/gc-semantic.js';
 import { loadState, persistState } from '../../src/core/state.js';
 import { verifyProjectionsAgainstJournal } from '../../src/core/events/verify.js';
 import { runHygieneReport } from '../../src/commands/doctor.js';
+import { getRuntimeLogPath } from '../../src/core/runtime-signals.js';
 import type { Assignment, Handoff } from '../../src/core/schema.js';
 
 // ── Fixtures ──────────────────────────────────────────────────────
@@ -404,6 +405,23 @@ describe('runHygieneReport', () => {
     assert.ok(report.families.assignments.offered_park_candidates >= 1);
     // Fresh offered must NOT be a park candidate
     assert.ok(report.families.assignments.offered_park_candidates < report.families.assignments.offered);
+  });
+
+  it('does not announce a sweep for an assignment that the sweep has just accepted', () => {
+    const offered = mkOfferedAssignment(ws, generateId('assignments'), new Date(Date.now() - 30 * 60 * 60_000).toISOString());
+    const log = getRuntimeLogPath(ws.dir, offered.id, 'stdout');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, 'still working');
+
+    const sweep = () => sweepAssignmentsFromList([loadAssignment(offered.id, ws.dir)!], ws.dir, { policy: DEFAULT_HYGIENE_POLICY });
+    assert.equal(sweep().implicitly_advanced[0]?.to, 'accepted');
+    assert.equal(runHygieneReport({ cwd: ws.dir }).families.assignments.accepted_park_candidates, 0);
+
+    // Accepted for longer than the TTL: announced, and the next sweep does act.
+    const accepted = loadAssignment(offered.id, ws.dir)!;
+    saveAssignment({ ...accepted, accepted_at: new Date(Date.now() - 30 * 60 * 60_000).toISOString() }, ws.dir);
+    assert.equal(runHygieneReport({ cwd: ws.dir }).families.assignments.accepted_park_candidates, 1);
+    assert.equal(sweep().implicitly_advanced[0]?.to, 'started');
   });
 
   it('carries the policy so operators can see current thresholds', () => {

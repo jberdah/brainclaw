@@ -47,6 +47,7 @@ synthetic scenario stores: `tests/fixtures/store-corpus/`.
 | trp (2026-08-01) — `git worktree remove` follows Windows junctions, wiped main-repo node_modules | brainclaw's own removal detaches junctions first; raw git remove remains dangerous | ✅ engine path (`detachWorktreeJunctions`) · 📋 the raw-git variant stays an operator rule |
 | trp#950 — two >48-char scopes collapsed to one branch slug | Distinct scopes yield distinct valid slugs | ✅ `worktree.test.ts` slug suite |
 | trp#926 — a squash-merged lane read as "worker delivered" again (`commits_ahead` counted the ancestry, not the patches) | Squash-merged work counts 0 via patch-id refinement — no false delivered verdict, no false GC | ✅ `worktree-squash-aware.test.ts` (row added on review of PR #170 — the audit found the incident missing from the catalog) |
+| Several agents launched on one claim and worktree by `intent=assign` | `assign` refuses a scope that another agent holds, under any spelling of the path, or where the target's own worker still runs; the refusal proposes a reroute only when nobody seems to be at work | ✅ `bclaw-coordinate.test.ts` intent=assign refusals |
 | Duplicate spawn — a respawned assignment ran beside its "dead" predecessor in one worktree | Two live workers must never share a worktree unknowingly | 📋 mitigated (heartbeat-file coordination; pln#630 launch fence covers the turn-owned path: reservation + grant make a duplicate launch DENIED) — engine-wide guard tracked in pln#644 classification notes |
 
 ## Claims / cascades — advisory locks that cannot lie or leak

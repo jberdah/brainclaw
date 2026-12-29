@@ -11,11 +11,17 @@
  * heartbeat, filesystem activity and commits were all observable. This is the
  * acceptance-sweep counterpart of the pln#527 no-heartbeat veto.
  *
+ * Only RECENT evidence proves a live worker. A sentinel file never disappears:
+ * when its mere presence was enough, offers abandoned for months were moved to
+ * `accepted`. An `expired` assignment whose worker did deliver is not lost, the
+ * harvest path still completes it.
+ *
  * @module
  */
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { listAssignments, transitionAssignment } from './assignments.js';
-import { signalExists, readHeartbeat, latestActivityMs } from './runtime-signals.js';
+import { getRuntimeSignalPath, readHeartbeat, latestActivityMs } from './runtime-signals.js';
 import { DEFAULT_HYGIENE_POLICY, type HygienePolicy } from './hygiene-policy.js';
 import type { Assignment } from './schema.js';
 import { currentAttemptRunIdForAssignment } from './loops/attempt-reservation.js';
@@ -32,10 +38,11 @@ export interface SweeperResult {
 // ── Implicit worker evidence ─────────────────────────────────
 
 interface ImplicitEvidence {
-  /** Any life-sign at all (ack counts — proves the spawn shell ran). */
-  any: boolean;
   /** Evidence fresh enough to count as current activity (age <= ttl). */
   fresh: boolean;
+  /** Same for the ack sentinel, which proves that the spawn shell ran, not that
+   * work started: enough for an acceptance only. */
+  freshAck: boolean;
   description: string;
 }
 
@@ -61,7 +68,7 @@ function lastCommitAgeMs(worktreePath: string | undefined, nowMs: number): numbe
  *
  * `sinceMs` anchors the commit check (a commit older than the offer is not
  * evidence of THIS assignment's worker). `freshTtlMs` bounds what counts as
- * "currently active" for the accepted/started branches.
+ * "currently active".
  */
 function collectImplicitEvidence(
   assignment: Assignment,
@@ -79,9 +86,11 @@ function collectImplicitEvidence(
     if (freshest === undefined || ageMs < freshest) freshest = ageMs;
   };
 
+  let ackAge: number | undefined;
   try {
-    if (signalExists(root, assignment.id, 'ack', runId)) parts.push('ack sentinel');
-  } catch { /* defensive */ }
+    ackAge = nowMs - fs.statSync(getRuntimeSignalPath(root, assignment.id, 'ack', runId)).mtimeMs;
+    parts.push(`ack sentinel ${Math.round(ackAge / 1000)}s old`);
+  } catch { /* never acked */ }
 
   try {
     const hb = readHeartbeat(root, assignment.id, assignment.worktree_path, runId);
@@ -108,8 +117,8 @@ function collectImplicitEvidence(
   }
 
   return {
-    any: parts.length > 0,
     fresh: freshest !== undefined && freshest <= freshTtlMs,
+    freshAck: ackAge !== undefined && ackAge <= freshTtlMs,
     description: parts.join(' + ') || 'none',
   };
 }
@@ -124,8 +133,11 @@ function collectImplicitEvidence(
  * - `accepted` assignments not started within `acceptance_ttl_ms` → `timed_out`
  *   UNLESS fresh evidence ⇒ implicit `started`.
  * - `offered` assignments not accepted within `acceptance_ttl_ms` → `expired`
- *   UNLESS any evidence ⇒ implicit `accepted` (ack/heartbeat/fs/commit are
+ *   UNLESS fresh evidence ⇒ implicit `accepted` (ack/heartbeat/fs/commit are
  *   acceptance, just delivered by a worker that cannot reach MCP).
+ *
+ * None of these transitions refreshes `last_heartbeat_at`: the sweep's own
+ * action is not a sign of life of the worker.
  *
  * @param cwd - Project root
  * @param options.nowMs - Override current time for testing
@@ -195,6 +207,7 @@ export function sweepAssignmentsFromList(
           transitionAssignment(assignment.id, 'timed_out', {
             status_reason: `No heartbeat for ${Math.round(ageMs / 60_000)} minutes (TTL: ${Math.round(startedTtl / 60_000)}min); implicit evidence: ${evidence.description}`,
             actor,
+            refreshHeartbeat: false,
           }, cwd);
           result.timed_out.push({ assignment_id: assignment.id, agent: assignment.agent, age_ms: ageMs });
         } catch { /* skip: transition may fail if status changed concurrently */ }
@@ -218,6 +231,7 @@ export function sweepAssignmentsFromList(
             transitionAssignment(assignment.id, 'started', {
               status_reason: `Implicit start inferred by sweeper: ${evidence.description}`,
               actor,
+              refreshHeartbeat: false,
             }, cwd);
             result.implicitly_advanced.push({ assignment_id: assignment.id, agent: assignment.agent, to: 'started', evidence: evidence.description });
           } catch { /* skip */ }
@@ -227,6 +241,7 @@ export function sweepAssignmentsFromList(
           transitionAssignment(assignment.id, 'timed_out', {
             status_reason: `Accepted but not started within ${Math.round(ageMs / 60_000)} minutes; implicit evidence: ${evidence.description}`,
             actor,
+            refreshHeartbeat: false,
           }, cwd);
           result.timed_out.push({ assignment_id: assignment.id, agent: assignment.agent, age_ms: ageMs });
         } catch { /* skip */ }
@@ -239,17 +254,25 @@ export function sweepAssignmentsFromList(
       if (!offeredAt) continue;
       const ageMs = now - new Date(offeredAt).getTime();
       if (ageMs > offeredTtl) {
-        // can_948acfd6: ANY worker evidence (ack sentinel touched pre-exec,
+        // can_948acfd6: FRESH worker evidence (ack sentinel touched pre-exec,
         // heartbeat written, files edited, commit landed) is an implicit
         // acceptance — the worker just couldn't say so via MCP. Expiring it
         // is the false-administrative-death observed three times in sprint 1.
         const sinceMs = new Date(offeredAt).getTime();
-        const evidence = collectImplicitEvidence(assignment, cwd, now, sinceMs, offeredTtl);
-        if (evidence.any) {
+        // The window is the family TTL even without a policy: the ack is written
+        // seconds after the offer, so the embedded ~15min TTL would always find it
+        // stale and expire live workers that are merely silent. Capped by the age
+        // of the offer, because older files are only the checkout.
+        const evidenceTtl = Math.min(ageMs, (policy ?? DEFAULT_HYGIENE_POLICY).assignment_offered_ttl_ms);
+        const evidence = collectImplicitEvidence(assignment, cwd, now, sinceMs, evidenceTtl);
+        if (evidence.fresh || evidence.freshAck) {
           try {
             transitionAssignment(assignment.id, 'accepted', {
               status_reason: `Implicit acceptance inferred by sweeper: ${evidence.description}`,
               actor,
+              refreshHeartbeat: false,
+              // The run may already be finished: its reason and dates must stay.
+              syncAgentRun: false,
             }, cwd);
             result.implicitly_advanced.push({ assignment_id: assignment.id, agent: assignment.agent, to: 'accepted', evidence: evidence.description });
           } catch { /* skip */ }
@@ -257,8 +280,9 @@ export function sweepAssignmentsFromList(
         }
         try {
           transitionAssignment(assignment.id, 'expired', {
-            status_reason: `Not accepted within ${Math.round(ageMs / 60_000)} minutes (TTL: ${Math.round(offeredTtl / 60_000)}min); no implicit evidence`,
+            status_reason: `Not accepted within ${Math.round(ageMs / 60_000)} minutes (TTL: ${Math.round(offeredTtl / 60_000)}min); no recent evidence of a live worker, found: ${evidence.description}`,
             actor,
+            refreshHeartbeat: false,
           }, cwd);
           result.expired.push({ assignment_id: assignment.id, agent: assignment.agent, age_ms: ageMs });
         } catch { /* skip */ }
