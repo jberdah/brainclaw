@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CandidateSchema, ProvenanceSchema, type Candidate, type CandidateSource, type Provenance } from './schema.js';
+import { CandidateSchema, ProvenanceSchema, type Candidate, type CandidateSource, type Provenance, type State } from './schema.js';
 import { writerProvenance } from './agent-registry.js';
 import { resolveEntityDir } from './io.js';
 import { mutate } from './mutation-pipeline.js';
@@ -77,6 +77,21 @@ export function promotedProvenance(candidate: Candidate, cwd?: string): Provenan
   const isDefault = stored?.kind === 'user' && (stored.author ?? candidate.author) === candidate.author;
   if (stored && !isDefault && stored.kind !== 'legacy' && stored.kind !== 'auto_reflect') return stored;
   return writerProvenance({ name: candidate.author, id: candidate.author_id, sessionId: candidate.session_id }, cwd);
+}
+
+/**
+ * The item already in memory for this candidate: an accept that failed between
+ * promoting and archiving leaves both. Promotion copies these fields unchanged.
+ */
+export function findPromotedItem(candidate: Candidate, state: State): { id: string } | undefined {
+  const items: Array<{ id: string; text: string; created_at: string; author: string }> = {
+    constraint: state.active_constraints,
+    decision: state.recent_decisions,
+    trap: state.known_traps,
+    handoff: state.open_handoffs,
+  }[candidate.type];
+  return items.find((item) =>
+    item.text === candidate.text && item.created_at === candidate.created_at && item.author === candidate.author);
 }
 
 function inboxDir(cwd?: string, mode: 'read' | 'write' = 'read'): string {

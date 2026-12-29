@@ -239,6 +239,57 @@ describe('bclaw_transition reviews a candidate', () => {
     });
   });
 
+  describe('an accept interrupted once the item is in memory', () => {
+    function interruptAccept(id: string): void {
+      process.env.BRAINCLAW_FAULT_POINT = 'after_registry_journal';
+      try {
+        assert.throws(() => acceptCandidate(id, 'alice', workspace.dir), /fault-injection/);
+      } finally {
+        delete process.env.BRAINCLAW_FAULT_POINT;
+      }
+    }
+
+    function assertAcceptedOnce(id: string, type: EntityName, promotedId: string): void {
+      assert.equal(count(type, workspace.dir), 1);
+      assert.ok(getEntity(type, promotedId, workspace.dir));
+      assert.deepEqual(listCandidates(undefined, workspace.dir), []);
+      assert.deepEqual(listArchivedCandidates('accepted', workspace.dir).map((c) => [c.id, c.status]), [[id, 'accepted']]);
+      assert.deepEqual(readAuditLog({ itemId: id }, workspace.dir).map((entry) => entry.action), ['accept']);
+    }
+
+    for (const type of TYPES) {
+      it(`is finished by the retry, without a second ${type}`, () => {
+        const id = propose(workspace.dir, type);
+        interruptAccept(id);
+        assert.equal(count(type, workspace.dir), 1);
+        assertAcceptedOnce(id, type, acceptCandidate(id, 'alice', workspace.dir).promoted_item_id);
+      });
+    }
+
+    it('is finished by the retry when another program held the proposal open', async (t) => {
+      const id = propose(workspace.dir);
+      const unlink = fs.unlinkSync;
+      const held = t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+        if (path.basename(String(file)) === `${id}.json`) throw new Error('EBUSY: resource busy or locked');
+        unlink(file);
+      });
+      assert.match((await review(workspace.dir, { id, to: 'accepted' })).text, /EBUSY/);
+      held.mock.restore();
+      assert.equal(count('decision', workspace.dir), 1);
+
+      const retry = await review(workspace.dir, { id, to: 'accepted' });
+      assert.equal(retry.isError, false, retry.text);
+      assertAcceptedOnce(id, 'decision', String(retry.data.promoted_item_id));
+    });
+
+    it('cannot turn into a rejection that leaves the item in memory', () => {
+      const id = propose(workspace.dir);
+      interruptAccept(id);
+      assert.throws(() => rejectCandidate(id, 'obsolete', 'alice', workspace.dir), /already in memory as decision \[/);
+      assertAcceptedOnce(id, 'decision', acceptCandidate(id, 'alice', workspace.dir).promoted_item_id);
+    });
+  });
+
   describe('a proposal archived as accepted without being promoted', () => {
     for (const type of TYPES) {
       it(`accept promotes the ${type} once`, () => {

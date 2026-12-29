@@ -1,6 +1,7 @@
 import { memoryExists } from '../core/io.js';
 import { mutate } from '../core/mutation-pipeline.js';
-import { loadUndecidedCandidate, archiveCandidate, deleteArchivedCandidate } from '../core/candidates.js';
+import { loadUndecidedCandidate, archiveCandidate, deleteArchivedCandidate, findPromotedItem } from '../core/candidates.js';
+import { loadState } from '../core/state.js';
 import { nowISO } from '../core/ids.js';
 import { appendAuditEntry } from '../core/audit.js';
 import { requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
@@ -38,6 +39,13 @@ export function rejectCandidate(id: string, reason?: string, by?: string, cwd?: 
 
   return mutate({ cwd }, () => {
     const candidate = loadUndecidedCandidate(id, cwd);
+    const promoted = findPromotedItem(candidate, loadState(cwd));
+    if (promoted) {
+      throw new Error(
+        `Candidate '${id}' is already in memory as ${candidate.type} [${promoted.id}]: an accept was interrupted. `
+        + `Run \`brainclaw accept ${id} --by <reviewer>\` to finish it.`,
+      );
+    }
     candidate.status = 'rejected';
     candidate.resolved_at = nowISO();
     candidate.resolved_by = actor;

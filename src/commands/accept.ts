@@ -1,7 +1,7 @@
 import { memoryExists } from '../core/io.js';
 import { mutate } from '../core/mutation-pipeline.js';
 import { rebuildProjectMd } from '../core/markdown.js';
-import { loadUndecidedCandidate, archiveCandidate, promotedProvenance } from '../core/candidates.js';
+import { loadUndecidedCandidate, archiveCandidate, findPromotedItem, promotedProvenance } from '../core/candidates.js';
 import { loadState, persistState } from '../core/state.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { generateTrapIdWithLabel } from '../core/traps.js';
@@ -48,9 +48,9 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
     const candidate = loadUndecidedCandidate(id, cwd);
     const provenance = promotedProvenance(candidate, cwd);
     const state = loadState(cwd);
-    let promotedItemId = '';
+    let promotedItemId = findPromotedItem(candidate, state)?.id ?? '';
 
-    switch (candidate.type) {
+    if (!promotedItemId) switch (candidate.type) {
       case 'constraint': {
         const { id: entryId, short_label } = generateIdWithLabel('active_constraints', cwd);
         const entry: Constraint = {
