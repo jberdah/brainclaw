@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { pathRelation, type PathRelation } from '../../src/core/path-relation.js';
+import { pathRelation, textMentionsIdentifier, type PathRelation } from '../../src/core/path-relation.js';
 
 describe('core/path-relation', () => {
   const cases: Array<[item: string, target: string, expected: PathRelation | null]> = [
@@ -52,6 +52,14 @@ describe('core/path-relation', () => {
       assert.equal(pathRelation(item, target, false), expected);
     });
   }
+
+  it('finds a name in a text as a whole word', () => {
+    const named = ['claims.ts holds the lock', 'see src/core/claims.ts:12', '`CLAIMS.TS`'];
+    for (const text of named) assert.ok(textMentionsIdentifier(text, 'claims.ts'), text);
+    for (const text of ['release-claims.ts', 'reclaims.ts', 'claims.tsx', 'claimsXts']) {
+      assert.ok(!textMentionsIdentifier(text, 'claims.ts'), text);
+    }
+  });
 
   it('ignores case only where the file system does', () => {
     assert.equal(pathRelation('SRC/Auth', 'src/auth/routes.ts', true), 'contains');

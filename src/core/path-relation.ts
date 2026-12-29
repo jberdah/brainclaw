@@ -12,6 +12,17 @@ function listPaths(value: string, ignoreCase: boolean, keep: (part: string) => b
     .filter(Boolean);
 }
 
+/**
+ * Whole-word, case-insensitive mention of an identifier or a file name in a text: `Auth` is
+ * not found in `author`, nor `claims.ts` in `release-claims.ts`.
+ */
+export function textMentionsIdentifier(text: string, identifier: string): boolean {
+  // Cheap filter first: this runs on every item of the memory.
+  if (!text.toLowerCase().includes(identifier.toLowerCase())) return false;
+  const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^A-Za-z0-9_$-])${escaped}(?=$|[^A-Za-z0-9_$])`, 'i').test(text);
+}
+
 /** True when `outer` is a folder above `inner`, or a glob (`*` within a segment, `**` across them) matching it. */
 function covers(outer: string, inner: string): boolean {
   if (!outer.includes('*')) return inner.startsWith(`${outer}/`);

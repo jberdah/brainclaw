@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getLifecycleStats, type MemoryLifecycleEntity } from '../memory-lifecycle.js';
-import { pathRelation } from '../path-relation.js';
+import { pathRelation, textMentionsIdentifier } from '../path-relation.js';
 import { hashContent } from './extractor.js';
 import { makeFreshnessBadge } from './freshness.js';
 import {
@@ -647,21 +647,6 @@ function memoryJoinTerms(names: string[]): string[] {
       && !MEMORY_JOIN_STOP_WORDS.has(normalized)
       && !isTestHelperSymbol(name);
   });
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Identifier-aware, case-insensitive text match. The surrounding guards keep
- * `Auth` from matching `author`, while still matching `ENTITY_REGISTRY` in a
- * prose trap written as `entity_registry`. A leading `-` counts as part of the
- * name: `release-claims.ts` is not a mention of `claims.ts`.
- */
-function textMentionsIdentifier(text: string, identifier: string): boolean {
-  const escaped = escapeRegExp(identifier);
-  return new RegExp(`(^|[^A-Za-z0-9_$-])${escaped}(?=$|[^A-Za-z0-9_$])`, 'i').test(text);
 }
 
 function isLifecycleMemoryKind(kind: string): kind is MemoryLifecycleEntity {
