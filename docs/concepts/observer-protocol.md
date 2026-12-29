@@ -191,7 +191,8 @@ matching what the server-side composite returns — the surface must not
 under-count by reading "actions only" (the pln#559 fix, now in the projection
 rule). A run needs attention when it is `blocked`, `waiting_input`, or `failed`
 within the last 7 days, and its assignment is not `completed`, `cancelled` or
-`rerouted`.
+`rerouted`. A `blocked` or `waiting_input` run whose assignment is `failed`,
+`timed_out` or `expired` counts for 7 days after that.
 
 ### 6.1 Dual-mode coverage gap (CLOSED by pln#568 phase 1.5)
 

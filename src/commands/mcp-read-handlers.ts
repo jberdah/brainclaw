@@ -611,8 +611,8 @@ function dispatchReadTool(
     const pendingHumanCandidates = pendingCandidates.filter((c) => resolvedSource(c) !== 'auto');
     const allAssignments = listAssignments(cwd);
     const blockedAssignments = allAssignments.filter((a) => a.status === 'blocked');
-    const assignmentStatus = new Map(allAssignments.map((a) => [a.id, a.status]));
-    const staleRuns = listAgentRuns(cwd).filter((r) => runNeedsAttention(r, assignmentStatus.get(r.assignment_id)));
+    const assignmentById = new Map(allAssignments.map((a) => [a.id, a]));
+    const staleRuns = listAgentRuns(cwd).filter((r) => runNeedsAttention(r, assignmentById.get(r.assignment_id)));
     const attentionRequiredComposite =
       pendingActions.length +
       pendingHumanCandidates.length +

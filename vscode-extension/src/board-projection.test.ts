@@ -88,9 +88,9 @@ describe('board adapters (pln#560 s2 slice2)', () => {
     // Same cases as the server test of the badge (tests/unit/mcp-read-tools.test.ts).
     const ago = (days: number): string => new Date(Date.now() - days * 24 * 60 * 60_000).toISOString();
     const proj: Projection = new Map();
-    const run = (id: string, status: string, assignmentStatus: string, failed_at?: string): void => {
-      put(proj, 'assignment', `as_${id}`, { id: `as_${id}`, status: assignmentStatus });
-      put(proj, 'agent_run', id, { id, status, assignment_id: `as_${id}`, failed_at });
+    const run = (id: string, status: string, assignmentStatus: string, endedAt?: string): void => {
+      put(proj, 'assignment', `as_${id}`, { id: `as_${id}`, status: assignmentStatus, updated_at: endedAt });
+      put(proj, 'agent_run', id, { id, status, assignment_id: `as_${id}`, failed_at: status === 'failed' ? endedAt : undefined });
     };
     run('recent', 'failed', 'failed', ago(0.1));
     run('old', 'failed', 'failed', ago(8));
@@ -100,11 +100,14 @@ describe('board adapters (pln#560 s2 slice2)', () => {
     run('blocked', 'blocked', 'started');
     run('waiting_done', 'waiting_input', 'completed');
     run('blocked_moved', 'blocked', 'rerouted');
+    run('stuck', 'waiting_input', 'failed', ago(0.1));
+    run('stuck_old', 'waiting_input', 'failed', ago(8));
+    run('blocked_old', 'blocked', 'timed_out', ago(8));
 
     const board = projectBoard(proj);
     const kept = selectAttentionRuns(board.active_runs, board.active_assignments, Date.now());
-    assert.deepEqual(kept.map((r) => r['id']).sort(), ['blocked', 'recent', 'waiting']);
-    assert.equal(attentionRequired(board).stale_runs, 3, 'the badge counts exactly the runs the section lists');
+    assert.deepEqual(kept.map((r) => r['id']).sort(), ['blocked', 'recent', 'stuck', 'waiting']);
+    assert.equal(attentionRequired(board).stale_runs, 4, 'the badge counts exactly the runs the section lists');
   });
 
   it('candidate source resolution mirrors board_summary exactly', () => {

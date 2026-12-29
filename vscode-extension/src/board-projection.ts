@@ -193,17 +193,18 @@ export function selectAttentionRuns<T extends Record<string, unknown>>(
   assignments: Record<string, unknown>[],
   nowMs: number,
 ): T[] {
-  const settled = new Set(assignments
-    .filter((a) => ['completed', 'cancelled', 'rerouted'].includes(statusOf(a, 'active')))
-    .map((a) => a['id']));
+  const byId = new Map(assignments.map((a) => [a['id'], a]));
+  // Undated: keep it.
+  const recent = (failedAt: unknown): boolean => !(nowMs - Date.parse(String(failedAt)) > FAILED_RUN_ATTENTION_MS);
   return runs.filter((run) => {
-    if (settled.has(run['assignment_id'])) { return false; }
+    const assignment = byId.get(run['assignment_id']);
+    const assignmentStatus = assignment ? statusOf(assignment, 'active') : 'active';
+    if (['completed', 'cancelled', 'rerouted'].includes(assignmentStatus)) { return false; }
     const status = statusOf(run, 'active');
-    if (status === 'failed') {
-      const failedAt = Date.parse(String(run['failed_at'] ?? run['created_at']));
-      return !(nowMs - failedAt > FAILED_RUN_ATTENTION_MS); // undated: keep it
-    }
-    return status === 'blocked' || status === 'waiting_input';
+    if (status === 'failed') { return recent(run['failed_at'] ?? run['created_at']); }
+    if (status !== 'blocked' && status !== 'waiting_input') { return false; }
+    return !['failed', 'timed_out', 'expired'].includes(assignmentStatus)
+      || recent(assignment?.['updated_at'] ?? assignment?.['created_at']);
   });
 }
 

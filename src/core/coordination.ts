@@ -127,7 +127,7 @@ export function buildCoordinationSnapshot(options: CoordinationOptions = {}) {
       !['completed', 'failed', 'cancelled', 'timed_out', 'interrupted'].includes(run.status) &&
       // Same rule as the attention badge: a run left waiting on a settled assignment is over.
       (!['blocked', 'waiting_input'].includes(run.status)
-        || runNeedsAttention(run, loadAssignment(run.assignment_id, options.cwd)?.status)) &&
+        || runNeedsAttention(run, loadAssignment(run.assignment_id, options.cwd))) &&
       (!project || !run.plan_id || filteredPlans.some((plan) => plan.id === run.plan_id))
     ),
     active_actions: (agent

@@ -948,21 +948,24 @@ describe('commands/mcp read tools', () => {
     const DAY = 24 * 60;
     const seedRun = (
       status: 'failed' | 'waiting_input' | 'blocked',
-      assignmentStatus: 'started' | 'failed' | 'completed' | 'cancelled' | 'rerouted',
-      failedMinutesAgo?: number,
+      assignmentStatus: 'started' | 'failed' | 'timed_out' | 'completed' | 'cancelled' | 'rerouted',
+      endedMinutesAgo?: number,
     ): string => {
       const assignment = createAssignment({
         claim_id: 'clm_attention', agent: 'copilot', dispatcher_agent: 'copilot',
         scope: 'src/attention/', description: 'attention badge',
       }, workspace.dir);
-      saveAssignment({ ...loadAssignment(assignment.id, workspace.dir)!, status: assignmentStatus }, workspace.dir);
+      const ended = endedMinutesAgo === undefined ? undefined : iso(endedMinutesAgo);
+      saveAssignment({
+        ...loadAssignment(assignment.id, workspace.dir)!, status: assignmentStatus, ...(ended ? { updated_at: ended } : {}),
+      }, workspace.dir);
       const run = createAgentRun({
         assignment_id: assignment.id, claim_id: 'clm_attention', agent: 'copilot',
         transport: 'cli_spawn', scope: 'src/attention/', description: 'attention badge',
       }, workspace.dir);
       saveAgentRun({
         ...run, status,
-        ...(failedMinutesAgo === undefined ? {} : { failed_at: iso(failedMinutesAgo) }),
+        ...(status === 'failed' ? { failed_at: ended } : {}),
       }, workspace.dir);
       return run.id;
     };
@@ -974,14 +977,18 @@ describe('commands/mcp read tools', () => {
     const blocked = seedRun('blocked', 'started'); // counted
     seedRun('waiting_input', 'completed');
     seedRun('blocked', 'rerouted');
+    // A run cannot leave these states when its assignment fails: the failure ages for it.
+    const stuck = seedRun('waiting_input', 'failed', 60); // counted
+    seedRun('waiting_input', 'failed', 8 * DAY);
+    seedRun('blocked', 'timed_out', 8 * DAY);
 
     const summary = handleMcpReadToolCall('bclaw_get_agent_board_summary', {}, { cwd: workspace.dir })
       .structuredContent as { attention_required: number; attention_breakdown: { stale_runs: number } };
-    assert.equal(summary.attention_breakdown.stale_runs, 3);
-    assert.equal(summary.attention_required, 3);
+    assert.equal(summary.attention_breakdown.stale_runs, 4);
+    assert.equal(summary.attention_required, 4);
 
     const board = handleMcpReadToolCall('bclaw_get_agent_board', { agent: 'copilot' }, { cwd: workspace.dir })
       .structuredContent as { active_runs: Array<{ id: string }> };
-    assert.deepEqual(board.active_runs.map((r) => r.id).sort(), [waiting, blocked].sort(), 'the full board follows the same rule');
+    assert.deepEqual(board.active_runs.map((r) => r.id).sort(), [waiting, blocked, stuck].sort(), 'the full board follows the same rule');
   });
 });
