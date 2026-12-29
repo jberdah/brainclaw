@@ -18,10 +18,13 @@ import { spawnSync } from 'node:child_process';
 import { buildClaimEnvPrefix } from '../core/execution-profile.js';
 import { resolveProjectCwd } from '../core/cross-project.js';
 import {
+  assessClaimLiveness,
   attachAssignmentMessageToClaim,
   createCoordinatorClaim,
+  findScopeHolder,
   linkClaimToAssignment,
   listClaims,
+  loadClaim,
   releaseClaimIfActive,
   saveClaim,
 } from '../core/claims.js';
@@ -58,7 +61,9 @@ import {
 } from '../core/agent-capability.js';
 import { buildHarnessInvocation, resolveHarnessBinding, type HarnessBinding } from '../core/harness-adapters/index.js';
 import { attemptExecution } from '../core/execution.js';
-import { createAgentRun, transitionAgentRun } from '../core/agentruns.js';
+import { createAgentRun, listAgentRuns, transitionAgentRun } from '../core/agentruns.js';
+import { findLiveRunForClaim } from '../core/dispatch-status.js';
+import type { Claim } from '../core/schema.js';
 import { prepareTurnOwnedReviewDispatch, turnOwnedReviewEnabled } from '../core/review-loop-turn-dispatch.js';
 import { prepareTurnExecution } from '../core/loops/turn-execution.js';
 import { findReservationByAssignmentId } from '../core/loops/attempt-reservation.js';
@@ -986,6 +991,32 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
   let result: unknown = { selected_targets: resolvedAgents };
   let facadeStatus: FacadeResponse['status'] = 'ok';
 
+  /** Refuses to put a worker where `holder` is. `targets`: who could take over from it. */
+  const refuseClaimedScope = (scope: string, holder: Claim, targets?: string[]) => {
+    const liveRun = findLiveRunForClaim(holder.id, dispatchCwd);
+    const liveness = assessClaimLiveness(holder, { cwd: dispatchCwd }).status;
+    // Without a run to look at, a young claim is not a proof of absence.
+    const mayBeAtWork = Boolean(liveRun) || liveness === 'live'
+      || (liveness === 'young' && listAgentRuns(dispatchCwd, { claim_id: holder.id }).length === 0);
+    const assignmentId = liveRun?.assignment_id ?? holder.assignment_id;
+    const conflict = scopeAlreadyClaimedWarning({
+      scope,
+      existingAgent: holder.agent,
+      existingClaimId: holder.id,
+      project: req.project,
+      ...(isCrossProject ? {} : { existingAssignmentId: assignmentId }),
+      ...(mayBeAtWork || !targets ? {} : { reroute: { ...req, intent: 'reroute', scope: holder.scope, targetAgents: targets } }),
+    });
+    return {
+      response: createToolErrorResponse(
+        conflict.code,
+        `${conflict.message}${holder.scope === scope ? '' : ` It holds it as '${holder.scope}'.`}`
+        + `${liveRun ? ` Its worker may still be running (${liveRun.assignment_id}).` : ''} Nothing was assigned.`,
+        { ...conflict.data, existing_assignment_id: assignmentId, next_actions: conflict.next_actions },
+      ),
+    };
+  };
+
   if (req.intent === 'assign') {
     const delivery_plan: CoordinateDeliveryEntry[] = [];
     const assignScope = req.scope ?? req.task;
@@ -1005,22 +1036,16 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
       return check.valid;
     });
 
-    const refuseClaimedScope = (existingAgent: string, existingClaimId: string) => {
-      const conflict = scopeAlreadyClaimedWarning({
-        scope: assignScope, existingAgent, existingClaimId, targetAgents: assignTargets,
-      });
-      return {
-        response: createToolErrorResponse(conflict.code, `${conflict.message} Nothing was assigned.`, {
-          ...conflict.data, next_actions: conflict.next_actions,
-        }),
-      };
-    };
-    // A scope has one claim and one worktree, and all the targets of a call get
-    // the same scope: only one of them could work there. Refuse before the first
-    // write, so that no claim or message is left for the others.
+    // A scope has one claim and one worktree, so one worker at a time. Its holder
+    // may get it again, but not while a worker is still there. Everything below
+    // refuses before the first write: no claim or message is left behind.
+    const holder = findScopeHolder(assignScope, dispatchCwd);
+    if (holder && assignTargets.length > 0
+      && (!assignTargets.includes(holder.agent) || findLiveRunForClaim(holder.id, dispatchCwd))) {
+      return refuseClaimedScope(assignScope, holder, assignTargets);
+    }
+    // All the targets of a call get the same scope: only one of them could work there.
     if (assignTargets.length > 1) {
-      const holder = listClaims(dispatchCwd).find((c) => c.status === 'active' && c.scope === assignScope);
-      if (holder && !assignTargets.includes(holder.agent)) return refuseClaimedScope(holder.agent, holder.id);
       return {
         response: createToolErrorResponse(
           'assign_requires_single_target',
@@ -1039,7 +1064,7 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
               },
               {
                 tool: 'bclaw_coordinate',
-                args: { intent: 'consult', task: req.task, ...(req.scope ? { scope: req.scope } : {}), targetAgents: assignTargets },
+                args: { ...req, intent: 'consult', targetAgents: assignTargets },
                 when: 'to ask several agents for advice on the same scope',
               },
             ],
@@ -1060,16 +1085,13 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
         }));
       }
 
-      // Guard: warn if there is already an active claim on the same scope
-      const conflictingClaims = listClaims(dispatchCwd).filter(
-        (c) => c.status === 'active' && c.scope === assignScope,
-      );
-      if (conflictingClaims.length > 0) {
-        const existing = conflictingClaims[0];
+      // Guard: warn if this agent already holds the scope
+      if (holder) {
         pushStructuredWarning(warnings, warningDetails, scopeAlreadyClaimedWarning({
           scope: assignScope,
-          existingAgent: existing.agent,
-          existingClaimId: existing.id,
+          existingAgent: holder.agent,
+          existingClaimId: holder.id,
+          project: req.project,
         }));
       }
 
@@ -1085,9 +1107,9 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
         // worktreeBaseRef invariant there (pln#520 Tier 2).
         worktreeBaseRef: req.ref,
       });
-      // Another agent holds the scope: the returned claim is its own, not ours.
+      // Another agent took the scope meanwhile: the returned claim is its own, not ours.
       if (claimResult.scopeConflict) {
-        return refuseClaimedScope(claimResult.conflictAgent ?? 'another agent', claimResult.claimId);
+        return refuseClaimedScope(assignScope, loadClaim(claimResult.claimId, dispatchCwd), assignTargets);
       }
       const claimId = claimResult.claimId;
       if (claimResult.worktreeWarning) {
@@ -1692,6 +1714,9 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
         ),
       };
     }
+    const otherHolder = findScopeHolder(oldClaim.scope, dispatchCwd, oldClaim.id);
+    // A second claim on the same place: releasing the first would not free it.
+    if (otherHolder) return refuseClaimedScope(oldClaim.scope, otherHolder);
     {
       const activePredecessors = listAssignments(dispatchCwd, { claim_id: oldClaim.id })
         .filter((a) => !['completed', 'cancelled', 'expired', 'rerouted'].includes(a.status));

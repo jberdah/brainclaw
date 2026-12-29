@@ -12,7 +12,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
-import { getDispatchStatus } from '../../src/core/dispatch-status.js';
+import { findLiveRunForClaim, getDispatchStatus } from '../../src/core/dispatch-status.js';
+import { getRuntimeLogPath, getRuntimeSignalPath } from '../../src/core/runtime-signals.js';
 import { saveAssignment } from '../../src/core/assignments.js';
 import { saveAgentRun } from '../../src/core/agentruns.js';
 import { saveClaim } from '../../src/core/claims.js';
@@ -533,4 +534,39 @@ describe('getDispatchStatus — worktree git evidence (pln#554 step 2)', () => {
     assert.notEqual(status.diagnosis.summary.includes('worker delivered'), true);
     fs.rmSync(dir, { recursive: true, force: true });
   });
+});
+
+describe('findLiveRunForClaim — may a worker still be in the worktree?', () => {
+  let workspace: TestWorkspace;
+  beforeEach(() => { workspace = createTestWorkspace({ prefix: 'bclaw-live-run-' }); });
+  afterEach(() => { workspace.cleanup(); });
+
+  const DEAD_PID = 9_999_999;
+  const hourAgo = () => new Date(Date.now() - 60 * 60_000).toISOString();
+  const touch = (file: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, ''); // the launcher leaves an empty marker too
+  };
+  const cases: Array<[name: string, live: boolean, run: Partial<AgentRun>, trace?: 'log' | 'completed']> = [
+    ['a live process, even silent for an hour', true, { pid: process.pid, last_event_at: hourAgo() }],
+    ['a live process whose run is blocked', true, { pid: process.pid, status: 'blocked' }],
+    ['a dead launch wrapper while the log still grows', true, { pid: DEAD_PID, last_event_at: hourAgo() }, 'log'],
+    ['a dead process and no activity', false, { pid: DEAD_PID }],
+    ['a run about to start, without a process yet', true, { pid: undefined, status: 'created' }],
+    ['no process tracked, silent for an hour', false, { pid: undefined, last_event_at: hourAgo() }],
+    ['a run that waits for someone to pick it up', false, { pid: undefined, status: 'waiting_input' }],
+    ['a worker that reported its end', false, { pid: process.pid }, 'completed'],
+    ['a finished run', false, { pid: process.pid, status: 'failed' }],
+  ];
+  for (const [name, live, run, trace] of cases) {
+    it(`${live ? 'yes' : 'no'}: ${name}`, () => {
+      seedClaim(workspace, 'clm_test');
+      seedAssignment(workspace, 'asgn_test');
+      seedAgentRun(workspace, 'run_test', run);
+      if (trace === 'log') touch(getRuntimeLogPath(workspace.dir, 'asgn_test', 'stdout'));
+      if (trace === 'completed') touch(getRuntimeSignalPath(workspace.dir, 'asgn_test', 'completed'));
+      assert.equal(findLiveRunForClaim('clm_test', workspace.dir)?.id, live ? 'run_test' : undefined);
+      assert.equal(findLiveRunForClaim('clm_other', workspace.dir), undefined);
+    });
+  }
 });
