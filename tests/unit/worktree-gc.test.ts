@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { cleanMergedWorktrees, gcWorktreeIfHarvested } from '../../src/core/worktree.js';
+import { cleanMergedWorktrees, gcWorktreeIfHarvested, worktreesBaseDir } from '../../src/core/worktree.js';
 
 /**
  * pln#594 — gcWorktreeIfHarvested: safe garbage-collection of a dispatched
@@ -198,6 +198,19 @@ describe('cleanMergedWorktrees — active-claim gate (incident 2026-08-10)', () 
     fs.writeFileSync(path.join(wt, 'wip.txt'), 'wip\n');
     cleanMergedWorktrees(wt, {});
     assert.equal(fs.existsSync(path.join(lane, '.git')), true, 'live lane left intact');
+
+    // Same when a sidecar sits in the main worktree.
+    fs.writeFileSync(path.join(repo, '.brainclaw-worktree.json'), '{}');
+    cleanMergedWorktrees(wt, {});
+    assert.equal(fs.existsSync(path.join(lane, '.git')), true, 'live lane left intact with a sidecar');
+  });
+
+  it('a claim protects its lane when the store sits in a subdirectory of the repository', () => {
+    const { repo, wt } = makeRepoWithWorktree('lane/nested-store');
+    const project = path.join(repo, 'packages', 'app');
+    writeClaim(project, wt);
+    cleanMergedWorktrees(project, {});
+    assert.equal(fs.existsSync(path.join(wt, '.git')), true, 'live lane left intact');
   });
 
   it('a released claim does not protect — the same worktree becomes GC-able again', () => {
@@ -265,6 +278,48 @@ describe('cleanMergedWorktrees — never destroys work in progress (incident 202
     assert.equal(fs.existsSync(path.join(wt, 'feature.txt')), true);
     assert.equal(cleanMergedWorktrees(repo, {}).removed.length, 1, 'removed from the main worktree');
     assert.equal(fs.existsSync(wt), false);
+  });
+
+  /** Runs `fn` with a throwaway home folder, reached through a link. */
+  function withLinkedHome(fn: () => void): void {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-gc-home-'));
+    const link = `${home}-link`;
+    fs.symlinkSync(home, link, 'junction');
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = process.env.USERPROFILE = link;
+    try {
+      fn();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      fs.unlinkSync(link);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it('does not take a live worktree for an orphan when the home folder is reached through a link', () => {
+    const { repo } = makeRepoWithWorktree('lane/other');
+    withLinkedHome(() => {
+      const live = path.join(worktreesBaseDir(repo), 'live');
+      git(['worktree', 'add', '-b', 'lane/live', live, 'HEAD'], repo);
+      fs.writeFileSync(path.join(live, 'work.txt'), 'uncommitted\n');
+      cleanMergedWorktrees(repo, {});
+      assert.equal(fs.existsSync(path.join(live, 'work.txt')), true);
+    });
+  });
+
+  it('removes nothing when git cannot list the worktrees', () => {
+    const { repo } = makeRepoWithWorktree('lane/unlisted');
+    withLinkedHome(() => {
+      const live = path.join(worktreesBaseDir(repo), 'live');
+      fs.mkdirSync(live, { recursive: true });
+      fs.writeFileSync(path.join(live, 'work.txt'), 'uncommitted\n');
+      fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'broken');
+      assert.deepEqual(cleanMergedWorktrees(repo, {}).removed, []);
+      assert.equal(fs.existsSync(path.join(live, 'work.txt')), true);
+    });
   });
 
   it('keeps a merged worktree whose status cannot be read', () => {
