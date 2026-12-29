@@ -1814,6 +1814,12 @@ function activeClaimWorktreePaths(cwd: string): Set<string> {
  * the authority on liveness: a worktree referenced by an active claim is
  * untouchable — merged or not, clean or not, force or not. The escape hatch is
  * releasing the claim, never bypassing it.
+ *
+ * RUN FROM A LINKED WORKTREE (incident 2026-12-29): the post-merge hook also
+ * fires when master is merged INTO a feature branch. Judged from there, that
+ * branch is merged into its own HEAD and the claims of the main store are out of
+ * sight, so the clean deleted the worktree it was running in. Everything is
+ * judged from the main worktree instead, and the current one is never removed.
  */
 export function cleanMergedWorktrees(
   mainWorktreePath: string,
@@ -1825,10 +1831,14 @@ export function cleanMergedWorktrees(
   // per-project worktree hash createWorktree wrote under (and runs git from the
   // real repo root).
   mainWorktreePath = resolveGitToplevel(mainWorktreePath);
+  const currentWorktree = worktreePathKey(mainWorktreePath);
 
   // First prune stale git worktree admin entries
   pruneWorktrees(mainWorktreePath);
   result.pruned = true;
+
+  const worktrees = listWorktrees(mainWorktreePath);
+  mainWorktreePath = worktrees.find((wt) => wt.is_main)?.path ?? mainWorktreePath;
 
   // Get branches already merged into HEAD
   const mergedOutput = runGit(['branch', '--merged', 'HEAD'], mainWorktreePath);
@@ -1841,11 +1851,10 @@ export function cleanMergedWorktrees(
       : [],
   );
 
-  const worktrees = listWorktrees(mainWorktreePath);
   const protectedPaths = activeClaimWorktreePaths(mainWorktreePath);
 
   for (const wt of worktrees) {
-    if (wt.is_main) continue;
+    if (wt.is_main || worktreePathKey(wt.path) === currentWorktree) continue;
 
     // Active-claim gate — see the function doc. Checked BEFORE the merged
     // probes and BEFORE `force`: a live dispatched lane is never GC-able.
@@ -1870,7 +1879,12 @@ export function cleanMergedWorktrees(
     // so `worktree clean` removed nothing and worktrees accumulated (pln#525).
     if (!options.force) {
       const status = runGit(['status', '--porcelain=v1', '-z', '--untracked-files=normal'], wt.path);
-      if (status.ok && !worktreeHasOnlyBirthNoise(status.stdout)) {
+      // Fail closed: a status that timed out may hide uncommitted work.
+      if (!status.ok) {
+        result.skipped.push({ path: wt.path, reason: 'status unreadable' });
+        continue;
+      }
+      if (!worktreeHasOnlyBirthNoise(status.stdout)) {
         result.skipped.push({ path: wt.path, reason: 'uncommitted changes' });
         continue;
       }

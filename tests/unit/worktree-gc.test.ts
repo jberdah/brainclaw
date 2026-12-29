@@ -188,6 +188,18 @@ describe('cleanMergedWorktrees — active-claim gate (incident 2026-08-10)', () 
     assert.ok(result.skipped.some((s) => pathKey(s.path) === wtKey && s.reason === 'active claim'));
   });
 
+  it('a claim of the main store protects its lane when the clean runs from another worktree', () => {
+    const { repo, wt } = makeRepoWithWorktree('feature/current');
+    const lane = `${wt}-lane`;
+    cleanup.push(lane);
+    git(['worktree', 'add', '-b', 'lane/live-elsewhere', lane, 'HEAD'], repo);
+    writeClaim(repo, lane);
+    // Uncommitted work keeps the current worktree out of the way: only the lane is at stake.
+    fs.writeFileSync(path.join(wt, 'wip.txt'), 'wip\n');
+    cleanMergedWorktrees(wt, {});
+    assert.equal(fs.existsSync(path.join(lane, '.git')), true, 'live lane left intact');
+  });
+
   it('a released claim does not protect — the same worktree becomes GC-able again', () => {
     const { repo, wt } = makeRepoWithWorktree('lane/released');
     writeClaim(repo, wt, { status: 'released' });
@@ -229,5 +241,39 @@ describe('cleanMergedWorktrees — active-claim gate (incident 2026-08-10)', () 
     const result = cleanMergedWorktrees(repo, {});
     assert.equal(fs.existsSync(path.join(wt, 'agent-scratch.txt')), true, 'orphan dir with active claim preserved');
     assert.ok(!result.removed.some((p) => pathKey(p) === wtKey));
+  });
+});
+
+describe('cleanMergedWorktrees — never destroys work in progress (incident 2026-12-29)', () => {
+  const commit = (cwd: string, file: string): void => {
+    fs.writeFileSync(path.join(cwd, file), `${file}\n`);
+    git(['add', file], cwd);
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-m', file], cwd);
+  };
+
+  it('keeps the worktree it runs from, after master was merged into its branch', () => {
+    const { repo, wt } = makeRepoWithWorktree('feature/x');
+    commit(wt, 'feature.txt');
+    commit(repo, 'master.txt');
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'merge', '--no-edit', 'master'], wt);
+    assert.deepEqual(cleanMergedWorktrees(wt, { force: true }).removed, []);
+    assert.equal(fs.existsSync(path.join(wt, 'feature.txt')), true);
+
+    // Landed on master since: still not while the command runs from it.
+    git(['merge', '--ff-only', 'feature/x'], repo);
+    assert.deepEqual(cleanMergedWorktrees(wt, {}).removed, []);
+    assert.equal(fs.existsSync(path.join(wt, 'feature.txt')), true);
+    assert.equal(cleanMergedWorktrees(repo, {}).removed.length, 1, 'removed from the main worktree');
+    assert.equal(fs.existsSync(wt), false);
+  });
+
+  it('keeps a merged worktree whose status cannot be read', () => {
+    const { repo, wt } = makeRepoWithWorktree('lane/unreadable');
+    fs.writeFileSync(path.join(wt, 'work.txt'), 'uncommitted\n');
+    const gitDir = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: wt, encoding: 'utf-8' }).stdout.trim();
+    fs.writeFileSync(path.join(gitDir, 'index'), 'not an index');
+    const result = cleanMergedWorktrees(repo, {});
+    assert.deepEqual(result.skipped.map((s) => s.reason), ['status unreadable']);
+    assert.equal(fs.existsSync(path.join(wt, 'work.txt')), true);
   });
 });
