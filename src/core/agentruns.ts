@@ -668,6 +668,33 @@ function canTransitionRun(run: AgentRun, target: AgentRunStatus): boolean {
   return !!allowed?.has(target);
 }
 
+/** How long a failure keeps asking for attention. */
+const FAILED_RUN_ATTENTION_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * Does this run still call for someone's attention? It is blocked, waits for
+ * input or failed recently, and its assignment was not settled since: a run
+ * record never leaves its last state, so without these limits the count of runs
+ * to look at only ever grows. For the same reason a blocked or waiting run
+ * outlives an assignment that ended without success: it then counts as long as
+ * that failure is recent.
+ *
+ * The VS Code extension is a separate package and mirrors this rule in
+ * vscode-extension/src/board-projection.ts: change both together.
+ */
+export function runNeedsAttention(
+  run: AgentRun,
+  assignment: Assignment | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (assignment && ['completed', 'cancelled', 'rerouted'].includes(assignment.status)) return false;
+  const recent = (failedAt: string): boolean => nowMs - Date.parse(failedAt) <= FAILED_RUN_ATTENTION_MS;
+  if (run.status === 'failed') return recent(run.failed_at ?? run.created_at);
+  if (run.status !== 'blocked' && run.status !== 'waiting_input') return false;
+  return !assignment || !['failed', 'timed_out', 'expired'].includes(assignment.status)
+    || recent(assignment.updated_at ?? assignment.created_at);
+}
+
 export function syncAgentRunFromAssignmentTransition(
   assignment: Assignment,
   newStatus: Assignment['status'],

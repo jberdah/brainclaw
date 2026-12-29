@@ -32,7 +32,7 @@ export interface HygienePolicy {
   assignment_accepted_ttl_ms: number;
   /** Started assignment with no heartbeat for this long → timed_out. */
   assignment_started_ttl_ms: number;
-  /** Closed auto-generated handoff older than this → archived. */
+  /** Closed or accepted auto-generated handoff older than this → archived. */
   handoff_closed_ttl_ms: number;
   /** Stale-warning served this many times → replaced by aggregate. */
   stale_warning_serve_k: number;

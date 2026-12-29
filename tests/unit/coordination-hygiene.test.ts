@@ -8,11 +8,12 @@
  *  - assignment-sweeper: sweepAssignmentsFromList + read-path variant on the
  *    empirical 2026-07-04 pattern (workers dead, heartbeats mtime > TTL,
  *    worktree GC'd) — converges via the canonical grammar
- *  - parkClosedAutoHandoffs: park-only, backup written, human handoffs untouched
+ *  - parkServedAutoHandoffs: park-only, backup written, human handoffs untouched
  *  - runHygieneReport: shape + counts
  */
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
@@ -33,8 +34,11 @@ import {
 import type { StalenessWarning } from '../../src/core/staleness.js';
 import { saveAssignment, loadAssignment } from '../../src/core/assignments.js';
 import { sweepAssignmentsFromList, sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../../src/core/assignment-sweeper.js';
-import { parkClosedAutoHandoffs } from '../../src/core/gc-semantic.js';
+import { parkServedAutoHandoffs } from '../../src/core/gc-semantic.js';
+import { loadState, persistState } from '../../src/core/state.js';
+import { verifyProjectionsAgainstJournal } from '../../src/core/events/verify.js';
 import { runHygieneReport } from '../../src/commands/doctor.js';
+import { getRuntimeLogPath } from '../../src/core/runtime-signals.js';
 import type { Assignment, Handoff } from '../../src/core/schema.js';
 
 // ── Fixtures ──────────────────────────────────────────────────────
@@ -73,7 +77,7 @@ function mkOfferedAssignment(ws: TestWorkspace, id: string, offeredAt: string): 
   return a;
 }
 
-function writeAutoHandoff(ws: TestWorkspace, id: string, status: Handoff['status'], updatedAt: string, isAuto = true): string {
+function writeAutoHandoff(ws: TestWorkspace, id: string, status: Handoff['status'], updatedAt: string, isAuto = true, extra: Partial<Handoff> = {}): string {
   const dir = path.join(ws.dir, '.brainclaw', 'coordination', 'handoffs');
   fs.mkdirSync(dir, { recursive: true });
   const text = isAuto
@@ -90,9 +94,11 @@ function writeAutoHandoff(ws: TestWorkspace, id: string, status: Handoff['status
     created_at: updatedAt,
     updated_at: updatedAt,
     author: 'claude-code',
+    ...extra,
   };
   const file = path.join(dir, `${id}.json`);
   fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf-8');
+  fs.utimesSync(file, new Date(updatedAt), new Date(updatedAt));
   return file;
 }
 
@@ -234,13 +240,13 @@ describe('sweepAssignmentsFromList — empirical fable-audit pattern', () => {
   });
 });
 
-// ── parkClosedAutoHandoffs ────────────────────────────────────────
+// ── parkServedAutoHandoffs ────────────────────────────────────────
 
-describe('parkClosedAutoHandoffs', () => {
+describe('parkServedAutoHandoffs', () => {
   it('parks closed auto-generated handoffs older than the cutoff (writes backup, never deletes silently)', () => {
     const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     const filePath = writeAutoHandoff(ws, 'hnd_old', 'closed', old, true);
-    const result = parkClosedAutoHandoffs(ws.dir, 30, false);
+    const result = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.equal(result.candidates, 1);
     assert.equal(result.parked, 1);
     assert.ok(result.backup_path && fs.existsSync(result.backup_path), 'backup file was written');
@@ -253,7 +259,7 @@ describe('parkClosedAutoHandoffs', () => {
   it('leaves human-authored handoffs alone', () => {
     const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     const filePath = writeAutoHandoff(ws, 'hnd_human', 'closed', old, false);
-    const result = parkClosedAutoHandoffs(ws.dir, 30, false);
+    const result = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.equal(result.parked, 0);
     assert.ok(fs.existsSync(filePath), 'human handoff preserved');
   });
@@ -261,14 +267,125 @@ describe('parkClosedAutoHandoffs', () => {
   it('leaves open handoffs alone regardless of age', () => {
     const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
     writeAutoHandoff(ws, 'hnd_open', 'open', old, true);
-    const result = parkClosedAutoHandoffs(ws.dir, 30, false);
+    const result = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.equal(result.parked, 0);
+  });
+
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  it('parks an old accepted auto-generated handoff, with its exact content in the backup', () => {
+    const file = writeAutoHandoff(ws, 'hnd_accepted', 'accepted', daysAgo(45));
+    const content = fs.readFileSync(file, 'utf-8');
+    const result = parkServedAutoHandoffs(ws.dir, 30, false);
+    assert.equal(result.parked, 1);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(result.backup_path!, 'utf-8'), content + '\n');
+  });
+
+  it('keeps served handoffs that someone wrote, still uses, or has just been shown', () => {
+    const kept = [
+      writeAutoHandoff(ws, 'hnd_human', 'accepted', daysAgo(45), false),
+      writeAutoHandoff(ws, 'hnd_correction', 'accepted', daysAgo(45), true, { supersedes: 'hnd_original' }),
+      writeAutoHandoff(ws, 'hnd_narrative', 'accepted', daysAgo(45), true, { narrative: 'Tried X: it corrupts the index, do not retry.' }),
+      writeAutoHandoff(ws, 'hnd_on_a_plan', 'accepted', daysAgo(45), true, { plan_id: 'pln_1' }),
+      writeAutoHandoff(ws, 'hnd_in_review', 'accepted', daysAgo(45), true, { review: { reviewer: 'codex', requested_at: daysAgo(44) } }),
+      writeAutoHandoff(ws, 'hnd_closed_in_review', 'closed', daysAgo(45), true, { review: { reviewer: 'codex', requested_at: daysAgo(44) } }),
+      writeAutoHandoff(ws, 'hnd_recent', 'accepted', daysAgo(10)),
+    ];
+    // Created long ago, accepted now: only the file's last write says so.
+    const justAccepted = writeAutoHandoff(ws, 'hnd_just_accepted', 'accepted', daysAgo(45));
+    fs.utimesSync(justAccepted, new Date(), new Date());
+    kept.push(justAccepted);
+    const reviewed = writeAutoHandoff(ws, 'hnd_reviewed', 'accepted', daysAgo(45), true, {
+      review: { reviewer: 'codex', requested_at: daysAgo(44), reviewed_at: daysAgo(43), verdict: 'approve' },
+    });
+
+    assert.equal(parkServedAutoHandoffs(ws.dir, 30, false).parked, 1);
+    assert.deepEqual(kept.filter((file) => !fs.existsSync(file)), []);
+    assert.equal(fs.existsSync(reviewed), false);
+  });
+
+  it('on a slow machine, stops early and clears the backlog over several passes', (t) => {
+    const total = 60;
+    for (let i = 0; i < total; i++) writeAutoHandoff(ws, `hnd_${i}`, 'accepted', daysAgo(45));
+    // Every look at the clock costs 300 ms.
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += 300));
+
+    const first = parkServedAutoHandoffs(ws.dir, 30, false);
+    assert.equal(first.candidates, total);
+    assert.ok(first.parked > 0 && first.parked < total, `parked ${first.parked}`);
+
+    let left = total - first.parked;
+    while (left > 0) {
+      const { candidates, parked } = parkServedAutoHandoffs(ws.dir, 30, false);
+      assert.equal(candidates, left);
+      assert.ok(parked > 0, 'every pass makes progress');
+      left -= parked;
+    }
+  });
+
+  it('a writer that loaded the state before the pass does not bring the parked handoffs back', () => {
+    const parked = writeAutoHandoff(ws, 'hnd_parked', 'accepted', daysAgo(45));
+    const state = loadState(ws.dir);
+    assert.equal(parkServedAutoHandoffs(ws.dir, 30, false).parked, 1);
+
+    state.open_handoffs.push({ ...state.open_handoffs[0], id: 'hnd_new', status: 'open' });
+    persistState(state, ws.dir);
+    assert.equal(fs.existsSync(parked), false);
+    assert.deepEqual(loadState(ws.dir).open_handoffs.map((h) => h.id), ['hnd_new']);
+  });
+
+  it('a pass killed halfway leaves nothing the next one cannot repair', () => {
+    const savedMode = process.env.BRAINCLAW_JOURNAL_MODE;
+    process.env.BRAINCLAW_JOURNAL_MODE = 'dual';
+    try {
+      const ids = Array.from({ length: 8 }, (_, i) => `hnd_${i}`);
+      const state = loadState(ws.dir);
+      for (const id of ids) {
+        state.open_handoffs.push({
+          id, status: 'accepted', from: 'claude-code', to: 'reviewer', author: 'claude-code', tags: [],
+          text: `Session sess_${id} — auto-generated handoff`, created_at: daysAgo(45),
+        });
+      }
+      persistState(state, ws.dir);
+      const handoffsDir = path.join(ws.dir, '.brainclaw', 'coordination', 'handoffs');
+      const old = new Date(daysAgo(45));
+      for (const id of ids) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
+
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import path from 'node:path';
+        const { parkServedAutoHandoffs } = await import(${JSON.stringify(new URL('../../src/core/gc-semantic.js', import.meta.url).href)});
+        const unlink = fs.unlinkSync;
+        let removed = 0;
+        fs.unlinkSync = (file) => {
+          if (path.basename(file).startsWith('hnd_') && file.endsWith('.json') && ++removed > 3) process.exit(9);
+          unlink(file);
+        };
+        parkServedAutoHandoffs(process.argv[1], 30, false);
+      `, ws.dir], { encoding: 'utf-8' });
+      assert.equal(child.status, 9, child.stderr);
+      const onDisk = () => ids.filter((id) => fs.existsSync(path.join(handoffsDir, `${id}.json`)));
+      assert.equal(onDisk().length, 5);
+      assert.deepEqual(verifyProjectionsAgainstJournal(ws.dir).filter((d) => d.kind === 'missing_in_projection'), []);
+
+      assert.equal(parkServedAutoHandoffs(ws.dir, 30, false).parked, 5);
+      assert.deepEqual(onDisk(), []);
+      assert.deepEqual(verifyProjectionsAgainstJournal(ws.dir), []);
+      const backups = path.join(ws.dir, '.brainclaw', 'gc-backups');
+      const backedUp = fs.readdirSync(backups).map((f) => fs.readFileSync(path.join(backups, f), 'utf-8')).join('');
+      assert.deepEqual(ids.filter((id) => !backedUp.includes(`"${id}"`)), [], 'all are in a backup');
+    } finally {
+      if (savedMode === undefined) delete process.env.BRAINCLAW_JOURNAL_MODE;
+      else process.env.BRAINCLAW_JOURNAL_MODE = savedMode;
+    }
   });
 
   it('dryRun reports candidates without mutating', () => {
     const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     const filePath = writeAutoHandoff(ws, 'hnd_dry', 'closed', old, true);
-    const result = parkClosedAutoHandoffs(ws.dir, 30, true);
+    const result = parkServedAutoHandoffs(ws.dir, 30, true);
     assert.equal(result.candidates, 1);
     assert.equal(result.parked, 0);
     assert.ok(fs.existsSync(filePath), 'dryRun preserves source');
@@ -288,6 +405,23 @@ describe('runHygieneReport', () => {
     assert.ok(report.families.assignments.offered_park_candidates >= 1);
     // Fresh offered must NOT be a park candidate
     assert.ok(report.families.assignments.offered_park_candidates < report.families.assignments.offered);
+  });
+
+  it('does not announce a sweep for an assignment that the sweep has just accepted', () => {
+    const offered = mkOfferedAssignment(ws, generateId('assignments'), new Date(Date.now() - 30 * 60 * 60_000).toISOString());
+    const log = getRuntimeLogPath(ws.dir, offered.id, 'stdout');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, 'still working');
+
+    const sweep = () => sweepAssignmentsFromList([loadAssignment(offered.id, ws.dir)!], ws.dir, { policy: DEFAULT_HYGIENE_POLICY });
+    assert.equal(sweep().implicitly_advanced[0]?.to, 'accepted');
+    assert.equal(runHygieneReport({ cwd: ws.dir }).families.assignments.accepted_park_candidates, 0);
+
+    // Accepted for longer than the TTL: announced, and the next sweep does act.
+    const accepted = loadAssignment(offered.id, ws.dir)!;
+    saveAssignment({ ...accepted, accepted_at: new Date(Date.now() - 30 * 60 * 60_000).toISOString() }, ws.dir);
+    assert.equal(runHygieneReport({ cwd: ws.dir }).families.assignments.accepted_park_candidates, 1);
+    assert.equal(sweep().implicitly_advanced[0]?.to, 'started');
   });
 
   it('carries the policy so operators can see current thresholds', () => {
@@ -404,20 +538,20 @@ describe('selectReadPathSweepCandidates — hot-path zero-read guard (finding 3)
   });
 });
 
-describe('parkClosedAutoHandoffs — idempotent under partial failure (finding 4)', () => {
+describe('parkServedAutoHandoffs — idempotent under partial failure (finding 4)', () => {
   it('does not append a duplicate compacted record if a source could not be unlinked', () => {
     const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     writeAutoHandoff(ws, 'hnd_dup', 'closed', old, true);
     const archive = path.join(ws.dir, '.brainclaw', 'coordination', 'handoffs', 'compacted.jsonl');
 
     // First pass parks cleanly.
-    const first = parkClosedAutoHandoffs(ws.dir, 30, false);
+    const first = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.equal(first.parked, 1);
     const linesAfterFirst = fs.readFileSync(archive, 'utf-8').trim().split('\n').length;
     assert.equal(linesAfterFirst, 1, 'one compacted record after the first pass');
 
     // Second pass: source is gone → nothing re-parked, no duplicate record.
-    const second = parkClosedAutoHandoffs(ws.dir, 30, false);
+    const second = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.equal(second.parked, 0, 'no re-park once the source is gone');
     const linesAfterSecond = fs.readFileSync(archive, 'utf-8').trim().split('\n').length;
     assert.equal(linesAfterSecond, 1, 'compacted log did not gain a duplicate');

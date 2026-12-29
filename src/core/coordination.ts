@@ -2,8 +2,8 @@ import { findAgentIdentityByName, listAgentIdentities, resolveAgentScope, resolv
 import { loadConfig } from './config.js';
 import { resolveCurrentHostId } from './host.js';
 import { listClaims } from './claims.js';
-import { listAssignments } from './assignments.js';
-import { listAgentRuns } from './agentruns.js';
+import { listAssignments, loadAssignment } from './assignments.js';
+import { listAgentRuns, runNeedsAttention } from './agentruns.js';
 import { listActionRequired } from './actions.js';
 import { getActiveSequence } from './sequence.js';
 import { resolveCrossProjectLinks, listIncomingCrossProjectSignals } from './cross-project.js';
@@ -125,6 +125,9 @@ export function buildCoordinationSnapshot(options: CoordinationOptions = {}) {
       : listAgentRuns(options.cwd)
     ).filter((run) =>
       !['completed', 'failed', 'cancelled', 'timed_out', 'interrupted'].includes(run.status) &&
+      // Same rule as the attention badge: a run left waiting on a settled assignment is over.
+      (!['blocked', 'waiting_input'].includes(run.status)
+        || runNeedsAttention(run, loadAssignment(run.assignment_id, options.cwd))) &&
       (!project || !run.plan_id || filteredPlans.some((plan) => plan.id === run.plan_id))
     ),
     active_actions: (agent

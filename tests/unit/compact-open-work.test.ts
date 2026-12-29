@@ -16,12 +16,15 @@
  */
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 import { createAssignment, loadAssignment, saveAssignment, transitionAssignment } from '../../src/core/assignments.js';
 import { saveClaim } from '../../src/core/claims.js';
 import { nowISO } from '../../src/core/ids.js';
+import { getRuntimeSignalPath } from '../../src/core/runtime-signals.js';
 
 const AGENT = 'compact-bench';
 /** Un brief réaliste : c'est la taille observée sur les dispatchs de ce dépôt. */
@@ -89,6 +92,11 @@ describe('open_work compact — le texte est DIFFÉRÉ, pas perdu', () => {
     persisted.last_heartbeat_at = old;
     persisted.updated_at = old;
     saveAssignment(persisted, ws.dir);
+    // Une preuve de vie AUSSI ANCIENNE que l'offre ne la ranime pas.
+    const ack = getRuntimeSignalPath(ws.dir, stale.id, 'ack');
+    fs.mkdirSync(path.dirname(ack), { recursive: true });
+    fs.writeFileSync(ack, '');
+    fs.utimesSync(ack, new Date(old), new Date(old));
 
     const response = await callWork({ intent: 'consult', compact: false });
     assert.equal(loadAssignment(stale.id, ws.dir)?.status, 'expired');

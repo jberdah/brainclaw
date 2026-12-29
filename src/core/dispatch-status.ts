@@ -26,7 +26,7 @@ import { logger } from './logger.js';
 import { loadAgentRun, listAgentRuns } from './agentruns.js';
 import { loadClaim } from './claims.js';
 import { getLoop, listLoops } from './loops/store.js';
-import { isProcessAlive } from './agentrun-reconciler.js';
+import { collectEvidence, DEFAULT_STALE_AFTER_MS, isProcessAlive } from './agentrun-reconciler.js';
 import { findRuntimeNoteById } from './runtime.js';
 import { latestActivityMs, decodeOemAwareBuffer, getRuntimeLogPath, getRuntimeSignalPath, readCompletionSignals } from './runtime-signals.js';
 import { currentAttemptRunIdForAssignment } from './loops/attempt-reservation.js';
@@ -720,4 +720,28 @@ export function getDispatchStatus(options: DispatchStatusOptions): DispatchStatu
     runtime,
     diagnosis,
   };
+}
+
+/**
+ * A run of this claim whose worker may still be in the claim's worktree.
+ *
+ * A live process counts even when it makes no progress: it still occupies the
+ * place. Without one, a started run counts while something moves: either no
+ * process was ever tracked, or the tracked one was only the launch wrapper. A
+ * worker that reported its end does not count, nor does a run that still waits
+ * for someone to pick it up.
+ */
+export function findLiveRunForClaim(claimId: string, cwd?: string): AgentRun | undefined {
+  return listAgentRuns(cwd, { claim_id: claimId }).find((run) => {
+    if (TERMINAL_RUN_STATUSES.has(run.status)) return false;
+    const { runtime } = getDispatchStatus({ target_id: run.id, cwd, tail_log_lines: 0 });
+    // The end marker of a plain assignment is an empty file, which `runtime` does not report.
+    const end = collectEvidence(run, cwd);
+    if (runtime.lane_result || end.failed_signal || (end.turn_owned ? end.turn_keyed_completed : end.completed_signal)) return false;
+    if (runtime.pid_alive) return true;
+    if (run.status === 'waiting_input' || run.status === 'blocked') return false;
+    const fsIdleMs = runtime.last_fs_activity_ms ?? Infinity;
+    if (runtime.pid_alive === false) return fsIdleMs < DEFAULT_STALL_MS;
+    return Math.min(fsIdleMs, Date.now() - Date.parse(run.last_event_at ?? run.created_at)) < DEFAULT_STALE_AFTER_MS;
+  });
 }

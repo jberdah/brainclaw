@@ -2194,7 +2194,7 @@ Subcommands:
 - `brainclaw worktree list` — list known worktrees for the current project
 - `brainclaw worktree remove <path>` — remove a linked worktree
 - `brainclaw worktree prune` — prune stale Git worktree administrative files
-- `brainclaw worktree clean` — remove merged worktrees and orphan directories
+- `brainclaw worktree clean` — remove orphan directories and the worktrees whose branch is merged into the branch of the main worktree, except the one it runs from and those with an active claim
 - `brainclaw worktree merge <branch>` — merge a worktree branch with auto-restoration
 
 `create` options:
@@ -2233,7 +2233,7 @@ brainclaw worktree merge feat/my-feature --dry-run
 
 ### `brainclaw memory-log`
 
-Show recent memory change history from the internal git repo.
+Show recent memory change history from the internal git repo. Journals, logs, backups, and derived data (events, usage, audit log, archives, Code Map) stay on disk but are not versioned.
 
 | Option | Description |
 |---|---|

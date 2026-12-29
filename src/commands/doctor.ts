@@ -7,7 +7,7 @@ import { reconcileAllOpenRuns } from '../core/agentrun-reconciler.js';
 import { loadHygienePolicy, type HygienePolicy } from '../core/hygiene-policy.js';
 import { computeServeStats, loadServeRegistry } from '../core/hint-aging.js';
 import { listAssignments } from '../core/assignments.js';
-import { parkClosedAutoHandoffs } from '../core/gc-semantic.js';
+import { parkServedAutoHandoffs } from '../core/gc-semantic.js';
 import { runSpawnCheck, renderSpawnCheckReport, type SpawnCheckOptions } from '../core/spawn-check.js';
 import { loadAgentRun } from '../core/agentruns.js';
 import { listAgentIdentities, listDebrisAgentIdentities, resolveCurrentAgentIdentity } from '../core/agent-registry.js';
@@ -929,9 +929,11 @@ export function runHygieneReport(options: DoctorOptions = {}): HygieneReport {
     return nowMs - new Date(anchor).getTime();
   };
   const offered_park_candidates = offered.filter((a) => heartbeatAgeMs(a) > policy.assignment_offered_ttl_ms).length;
-  const accepted_park_candidates = accepted.filter((a) => heartbeatAgeMs(a) > policy.assignment_accepted_ttl_ms).length;
+  // Same clock as the sweeper: an implicit acceptance leaves the heartbeat as it was.
+  const accepted_park_candidates = accepted.filter((a) =>
+    heartbeatAgeMs({ ...a, last_heartbeat_at: a.accepted_at ?? a.last_heartbeat_at }) > policy.assignment_accepted_ttl_ms).length;
 
-  const handoffParkDry = parkClosedAutoHandoffs(
+  const handoffParkDry = parkServedAutoHandoffs(
     cwd ?? process.cwd(),
     Math.floor(policy.handoff_closed_ttl_ms / 86_400_000),
     true,
@@ -985,7 +987,7 @@ function renderHygieneReport(report: HygieneReport): string {
   lines.push(`Assignments (open ${a.total_open}: offered ${a.offered} / accepted ${a.accepted} / started ${a.started}, median age ${a.median_open_age_days}d)`);
   lines.push(`  Park candidates: offered=${a.offered_park_candidates}, accepted=${a.accepted_park_candidates} — next sweep at session-start or bclaw_work will converge.`);
   const h = report.families.handoffs;
-  lines.push(`Handoffs closed park candidates: ${h.closed_park_candidates} (auto-generated, older than ${Math.floor(report.policy.handoff_closed_ttl_ms / 86_400_000)}d)`);
+  lines.push(`Handoffs park candidates: ${h.closed_park_candidates} (auto-generated, closed or accepted, older than ${Math.floor(report.policy.handoff_closed_ttl_ms / 86_400_000)}d)`);
   const sw = report.families.stale_warnings;
   lines.push(`Stale warnings tracked: ${sw.total_tracked} (over serve-K=${report.policy.stale_warning_serve_k}: ${sw.over_threshold}, median count ${sw.median_count}${sw.oldest_first_at ? `, oldest first-served ${sw.oldest_first_at.slice(0, 10)}` : ''})`);
   const wh = report.families.workflow_hints;
