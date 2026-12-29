@@ -5,7 +5,7 @@ import { execSync } from 'node:child_process';
 import { assertSafeSessionId, isSessionSnapshotRecordFilename, memoryExists, resolveEntityDir, sessionSnapshotRecordPaths } from '../core/io.js';
 import { loadVersionedJsonFile, saveVersionedJsonFile } from '../core/migration.js';
 import { buildOperationalIdentity, describeIgnoredSessionIdEnv, loadAllSessions, saveCurrentSession } from '../core/identity.js';
-import { requireMinimumTrustLevel, resolveCurrentModel, resolveOrAutoRegisterAgentIdentity, writerProvenance } from '../core/agent-registry.js';
+import { processProvenance, requireMinimumTrustLevel, resolveCurrentModel, resolveOrAutoRegisterAgentIdentity } from '../core/agent-registry.js';
 import { buildContext, renderContextPromptTemplate } from '../core/context.js';
 import { writeContextMarker } from '../core/freshness.js';
 import { saveRuntimeNote, generateRuntimeNoteId } from '../core/runtime.js';
@@ -122,6 +122,8 @@ export interface SessionStartOptions {
    * fail the agent's prompt loop.
    */
   hook?: boolean;
+  /** Called over MCP: an agent writes the notes, unless the environment names a human. */
+  viaMcp?: boolean;
   cwd?: string;
   /**
    * Internal maintenance mode. `fast` keeps the critical session-start path short;
@@ -346,7 +348,10 @@ export async function startSession(options: SessionStartOptions = {}): Promise<S
     tags: ['session'],
     visibility: 'shared',
     note_type: 'session_start',
-    provenance: writerProvenance({ name: actor.agent, id: actor.agent_id, sessionId: snapshot.session_id }, options.cwd),
+    provenance: processProvenance(
+      { name: actor.agent, id: actor.agent_id, sessionId: snapshot.session_id, viaMcp: options.viaMcp },
+      options.cwd,
+    ),
   }, options.cwd);
 
   appendAuditEntry({ action: 'session_start', actor: actor.agent, actor_id: actor.agent_id, item_id: snapshot.session_id, item_type: 'session', session_id: snapshot.session_id, host_id: actor.host_id }, options.cwd);

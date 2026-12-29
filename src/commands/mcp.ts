@@ -1763,6 +1763,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           agent: typeof args.agent === 'string' ? args.agent : undefined,
           agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
           context: workReq.contextTarget,
+          viaMcp: true,
           cwd: targetCwd,
         });
       } catch (sessionErr: unknown) {
@@ -2508,7 +2509,7 @@ export async function executeMcpToolCall(payload: McpToolExecutionPayload): Prom
         effectiveConnectionSessionId = claim.session_id;
       } else {
         // First-ever connection for this claim — start a fresh session + adopt.
-        const sessionResult = await startSession({ cwd, maintenanceMode: 'fast' });
+        const sessionResult = await startSession({ cwd, maintenanceMode: 'fast', viaMcp: true });
         autoSessionId = sessionResult.session_id;
         effectiveConnectionSessionId = autoSessionId;
         try { adoptClaimSession(envClaimId, autoSessionId, cwd); } catch { /* best-effort */ }

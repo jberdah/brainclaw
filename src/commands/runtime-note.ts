@@ -1,7 +1,7 @@
 import { buildOperationalIdentity } from '../core/identity.js';
 import { memoryExists } from '../core/io.js';
 import { loadConfig } from '../core/config.js';
-import { getAgentTrustLevel, requireMinimumTrustLevel, requireRegisteredAgentIdentity, writerProvenance } from '../core/agent-registry.js';
+import { getAgentTrustLevel, requireMinimumTrustLevel, processProvenance, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
 import { saveRuntimeNote, generateRuntimeNoteId } from '../core/runtime.js';
 import { loadState } from '../core/state.js';
 import { nowISO } from '../core/ids.js';
@@ -106,7 +106,7 @@ export function createRuntimeNote(
     note_type: 'observation',
     model: options.model,
     provenance: options.provenance
-      ?? writerProvenance({ name: actor.agent, id: actor.agent_id, sessionId: actor.session_id }, options.cwd),
+      ?? processProvenance({ name: actor.agent, id: actor.agent_id, sessionId: actor.session_id }, options.cwd),
   };
 
   saveRuntimeNote(note, options.cwd);

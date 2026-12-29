@@ -397,6 +397,20 @@ export function registerAgentIdentity(input: RegisterAgentIdentityInput): AgentI
   return created;
 }
 
+/** The name the environment gives whoever runs this process: declared, else detected. */
+function signalledAgentName(): string | undefined {
+  return (process.env.BRAINCLAW_AGENT_NAME ?? process.env.BRAINCLAW_AGENT)?.trim()
+    || detectAiAgent(process.env)?.name;
+}
+
+/**
+ * Whether the environment says who runs this process. Without it,
+ * resolveCurrentAgentIdentity() can only guess the single registered identity.
+ */
+function hasIdentitySignal(): boolean {
+  return Boolean(process.env.BRAINCLAW_AGENT_ID?.trim() || signalledAgentName());
+}
+
 export function resolveCurrentAgentIdentity(cwd?: string, preferredDirName?: string, _homeDir?: string): AgentIdentityDocument | undefined {
   // env var takes priority over config — allows AI agent to self-identify
   const envAgentId = (process.env.BRAINCLAW_AGENT_ID ?? '').trim();
@@ -446,7 +460,7 @@ export function resolveCurrentAgentIdentity(cwd?: string, preferredDirName?: str
   // solo-dev / single-CLI case (a fresh hook with no BRAINCLAW_AGENT_NAME). The
   // pln#562 guard against config.current_agent only matters at ≥2 agents, so this
   // preserves multi-agent safety: ≥2 registered → still falls through to undefined.
-  if (!envAgentId && !envAgentName && !detected) {
+  if (!hasIdentitySignal()) {
     const registered = listAgentIdentities(cwd, preferredDirName);
     if (registered.length === 1) {
       return registered[0];
@@ -721,11 +735,7 @@ export function resolveCurrentModel(cwd?: string): string | undefined {
  * global that causes cross-agent confusion in multi-agent setups.
  */
 export function resolveCurrentAgentName(_cwd?: string, _homeDir?: string): string {
-  const fromEnv = (process.env.BRAINCLAW_AGENT_NAME ?? process.env.BRAINCLAW_AGENT)?.trim();
-  if (fromEnv) return fromEnv;
-  const detected = detectAiAgent(process.env);
-  if (detected) return detected.name;
-  return process.env.USER ?? process.env.USERNAME ?? 'unknown';
+  return signalledAgentName() ?? process.env.USER ?? process.env.USERNAME ?? 'unknown';
 }
 
 /**
@@ -755,6 +765,34 @@ export function writerProvenance(
     ...(agentId ? { agent_id: agentId } : {}),
     ...(writer.sessionId ? { session_id: writer.sessionId } : {}),
   };
+}
+
+/**
+ * Provenance of a record written by this process under a name the caller may
+ * choose (`--agent`, `--author`, the identity arguments of an MCP call). The
+ * identity the environment names is the writer, whatever name was passed;
+ * without one, the name is all there is.
+ *
+ * Over MCP that name can tell which agent is writing, but never that a human
+ * is: clients are agents, and right after `brainclaw init` the only identity a
+ * nameless connection can resolve to is the human who ran it.
+ */
+export function processProvenance(
+  named: { name?: string; id?: string; sessionId?: string; viaMcp?: boolean },
+  cwd?: string,
+): Provenance {
+  if (!hasIdentitySignal()) {
+    const provenance = writerProvenance(named, cwd);
+    return named.viaMcp && provenance.kind === 'user'
+      ? { kind: 'agent', ...(named.sessionId ? { session_id: named.sessionId } : {}) }
+      : provenance;
+  }
+  const current = resolveCurrentAgentIdentity(cwd);
+  return writerProvenance({
+    name: current?.agent_name ?? signalledAgentName(),
+    id: current?.agent_id ?? process.env.BRAINCLAW_AGENT_ID?.trim(),
+    sessionId: named.sessionId,
+  }, cwd);
 }
 
 export function requireOperationalAgentIdentity(agentName?: string, cwd?: string, preferredDirName?: string): AgentIdentityDocument {

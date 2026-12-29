@@ -16,6 +16,7 @@ import {
   findAgentIdentityById,
   findAgentIdentityByName,
   normalizeAgentName,
+  processProvenance,
   requireMinimumTrustLevel,
   requireRegisteredAgentIdentity,
   resolveCurrentAgentIdentity,
@@ -132,18 +133,22 @@ export function resolveConnectionPrincipal(cwd?: string, sessionId?: string): Pi
 }
 
 /**
- * Provenance of a record written over this connection. The pinned principal
- * wins over `fallback` (the identity the call resolved to): a curator may write
- * under another agent's or a human's name, and that name is attribution, not
- * the writer.
+ * Provenance of a record written over this connection. The claim binding, then
+ * the identity the environment names, win over `fallback` (the identity the call
+ * resolved to): a curator may write under another agent's or a human's name, and
+ * that name is attribution, not the writer.
  */
 export function connectionProvenance(
   fallback: { agent_name?: string; agent_id?: string },
   cwd?: string,
   sessionId?: string,
 ): Provenance {
-  const writer = resolveConnectionPrincipal(cwd, sessionId) ?? fallback;
-  return writerProvenance({ name: writer.agent_name, id: writer.agent_id, sessionId }, cwd);
+  const principal = resolveConnectionPrincipal(cwd, sessionId);
+  if (principal?.source === 'claim_binding') {
+    return writerProvenance({ name: principal.agent_name, id: principal.agent_id, sessionId }, cwd);
+  }
+  const named = fallback.agent_name || fallback.agent_id ? fallback : principal;
+  return processProvenance({ name: named?.agent_name, id: named?.agent_id, sessionId, viaMcp: true }, cwd);
 }
 
 export function resolveMutationIdentity(args: Record<string, unknown>, fields: { nameField: string; idField: string }, cwd?: string, sessionId?: string) {

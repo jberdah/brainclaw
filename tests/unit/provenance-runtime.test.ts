@@ -8,11 +8,17 @@ import { acceptCandidate } from '../../src/commands/accept.js';
 import { runConstraint } from '../../src/commands/constraint.js';
 import { runDecision } from '../../src/commands/decision.js';
 import { executeMcpToolCall, __resetConnectionPrincipalForTests } from '../../src/commands/mcp.js';
+import { runReflect } from '../../src/commands/reflect.js';
+import { runReflectRuntimeNote } from '../../src/commands/reflect-runtime-note.js';
 import { runRuntimeNote } from '../../src/commands/runtime-note.js';
 import { endSession } from '../../src/commands/session-end.js';
 import { startSession } from '../../src/commands/session-start.js';
 import { runTrap } from '../../src/commands/trap.js';
-import { setAgentTrustLevel } from '../../src/core/agent-registry.js';
+import {
+  findAgentIdentityByName,
+  removeAgentIdentity,
+  setAgentTrustLevel,
+} from '../../src/core/agent-registry.js';
 import { loadCandidate, saveCandidate } from '../../src/core/candidates.js';
 import type { EntityName } from '../../src/core/entity-registry.js';
 
@@ -271,5 +277,86 @@ describe('provenance names the writer on every write surface', () => {
       provenanceOf('runtime_note', runRuntimeNote('cli note', { cwd: workspace.dir, agent: 'alice' }).noteId).kind,
       'user',
     );
+  });
+
+  it('CLI reflect and runtime-note: a detected agent stays the writer whatever name it passes', () => {
+    actAs('codex');
+    const note = runRuntimeNote('cli note', { cwd: workspace.dir, agent: 'alice' }).noteId;
+    assertAgent('runtime_note', note);
+    // alice is a curator: the candidate is written straight to active memory.
+    assertAgent('trap', createdBy('trap', () => runReflect('cli reflect', { cwd: workspace.dir, type: 'trap', author: 'alice' })));
+    assertAgent('decision', createdBy('decision', () => runReflectRuntimeNote(note, 'reflected note', { type: 'decision' })));
+
+    const auto = runRuntimeNote('build fails: tool missing, needs a workaround', { cwd: workspace.dir, agent: 'alice', autoReflect: true });
+    assertAgent('trap', auto.promotedItemId);
+
+    actAs(undefined);
+    process.env.BRAINCLAW_AGENT_ID = 'agt_from_another_store';
+    const foreign = runRuntimeNote('cli note', { cwd: workspace.dir, agent: 'alice' }).noteId;
+    assert.equal(provenanceOf('runtime_note', foreign).kind, 'agent');
+  });
+
+  describe('store where `brainclaw init` registered a human and nobody else', () => {
+    beforeEach(() => {
+      for (const name of ['testuser', 'codex']) removeAgentIdentity(name, { cwd: workspace.dir, force: true });
+      actAs(undefined);
+    });
+
+    /** One record through every MCP tool that stamps a provenance, session notes included. */
+    async function writeEverything(identity: Record<string, unknown>): Promise<Array<[EntityName, unknown]>> {
+      const { session_id: session } = await mcp('bclaw_session_start', { maintenanceMode: 'fast', ...identity });
+      await mcp('bclaw_work', { intent: 'consult', ...identity });
+      const written: Array<[EntityName, unknown]> = [
+        ['decision', (await mcp('bclaw_create', { entity: 'decision', data: { text: 'no author' }, ...identity })).id],
+        ['decision', (await mcp('bclaw_create', { entity: 'decision', data: { text: 'declared author', author: 'alice' }, ...identity })).id],
+        ['runtime_note', (await mcp('bclaw_write_note', { text: 'a note', ...identity })).note_id],
+      ];
+      const capture = await mcp('bclaw_quick_capture', { text: 'a capture', type: 'trap', ...identity });
+      written.push(capture.promoted_item_id ? ['trap', capture.promoted_item_id] : ['candidate', capture.candidate_id]);
+      await mcp('bclaw_session_end', { session, summary: 'done', ...identity });
+      const notes = (listEntities('runtime_note', workspace.dir, {}).items as Array<{ id: string; note_type?: string }>)
+        .filter((note) => note.note_type?.startsWith('session_'));
+      assert.deepEqual(notes.map((note) => note.note_type).sort(), ['session_end', 'session_start', 'session_start']);
+      return [...written, ...notes.map((note): [EntityName, unknown] => ['runtime_note', note.id])];
+    }
+
+    it('MCP: an anonymous connection is not taken for that human', async () => {
+      const human = findAgentIdentityByName('alice', workspace.dir)!;
+      for (const [entity, id] of await writeEverything({})) {
+        const provenance = provenanceOf(entity, id);
+        assert.equal(provenance.kind, 'agent', `${entity}: ${JSON.stringify(provenance)}`);
+        assert.notEqual(provenance.agent_id, human.agent_id, 'the human must not be named as the agent either');
+      }
+    });
+
+    it('MCP: the agent named by the call is the writer', async () => {
+      agentId = workspace.registerAgent('cline').agent_id;
+      for (const [entity, id] of await writeEverything({ agent: 'cline' })) assertAgent(entity, id);
+    });
+
+    it('MCP: an agent named for the first time is the writer', async () => {
+      const created = await mcp('bclaw_create', { entity: 'decision', agent: 'cline', data: { text: 'first call' } });
+      agentId = findAgentIdentityByName('cline', workspace.dir)!.agent_id;
+      assertAgent('decision', created.id);
+    });
+
+    it('MCP: naming the human in the call proves nothing, naming it in the environment does', async () => {
+      const guessed = await mcp('bclaw_create', { entity: 'decision', agent: 'alice', data: { text: 'sole identity' } });
+      assert.deepEqual(provenanceOf('decision', guessed.id), { kind: 'agent' });
+      workspace.registerAgent('codex'); // two identities: the connection has no principal at all
+      __resetConnectionPrincipalForTests();
+      const unpinned = await mcp('bclaw_create', { entity: 'decision', agent: 'alice', data: { text: 'no principal' } });
+      assert.deepEqual(provenanceOf('decision', unpinned.id), { kind: 'agent' });
+      actAs('alice');
+      const named = await mcp('bclaw_create', { entity: 'decision', data: { text: 'configured' } });
+      assert.deepEqual(provenanceOf('decision', named.id), { kind: 'user', author: 'alice' });
+    });
+
+    it('CLI: that human in a plain shell is still recorded as user', () => {
+      const note = runRuntimeNote('typed by hand', { cwd: workspace.dir }).noteId;
+      assert.deepEqual(provenanceOf('runtime_note', note), { kind: 'user', author: 'alice' });
+      const trap = createdBy('trap', () => runReflect('typed by hand', { cwd: workspace.dir, type: 'trap' }));
+      assert.deepEqual(provenanceOf('trap', trap), { kind: 'user', author: 'alice' });
+    });
   });
 });

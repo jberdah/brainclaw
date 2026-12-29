@@ -10,7 +10,7 @@ import { saveCandidate, generateCandidateIdWithLabel, listCandidates } from '../
 import { detectDuplicates } from '../core/duplicates.js';
 import { CandidateSourceSchema, RuntimeEventSchema, type CandidateSource, type CandidateType, type Candidate, type Constraint, type Decision, type Trap, type Handoff, type Provenance } from '../core/schema.js';
 import { isReflectableRuntimeEvent, listRuntimeEventsBySession } from '../core/events.js';
-import { agentCanWriteDirect, requireMinimumTrustLevel, requireRegisteredAgentIdentity, writerProvenance } from '../core/agent-registry.js';
+import { agentCanWriteDirect, requireMinimumTrustLevel, processProvenance, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
 import { appendAuditEntry } from '../core/audit.js';
 import { generateTrapIdWithLabel } from '../core/traps.js';
 import { evaluateReflectionSafety } from '../core/reflection-safety.js';
@@ -244,7 +244,7 @@ export function createCandidateFromInput(
     starred_by: [],
     usage_count: 0,
     usage_events: [],
-    provenance: options.provenance ?? writerProvenance({
+    provenance: options.provenance ?? processProvenance({
       name: registeredAuthor.agent_name,
       id: registeredAuthor.agent_id,
       sessionId: actorIdentity.session_id,
