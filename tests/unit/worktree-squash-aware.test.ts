@@ -15,6 +15,7 @@
  *      recorded creation SHA (sidecar `base_ref_sha`), not on a moved master,
  *      and refines the count via patch-id (squash-merged commits → 0).
  */
+import '../helpers/isolate.js';
 import { after, afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';

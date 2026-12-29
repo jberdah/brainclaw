@@ -8,6 +8,7 @@
  * (policy ⊆ catalog AND catalog ⊆ policy) for each list, with failure
  * messages listing what is missing on each side.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

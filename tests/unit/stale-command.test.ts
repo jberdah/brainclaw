@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEntity, getEntity, listEntities, updateEntity } from '../../src/core/entity-operations.js';
 import { runStaleList, runStaleResolve } from '../../src/commands/stale.js';
+import { listArchivedCandidates, listCandidates, loadCandidate, saveCandidate } from '../../src/core/candidates.js';
+import { checkCircuitBreaker } from '../../src/core/circuit-breaker.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 /**
@@ -74,6 +76,25 @@ describe('commands/stale — minimal resolve flow', () => {
       () => getEntity('runtime_note', created.id, workspace.dir),
       /not found/i,
     );
+  });
+
+  it('resolve <id> rejects stale candidates without a trusted identity, and does not blame their author', () => {
+    const created_at = new Date(Date.now() - 200 * 86_400_000).toISOString();
+    const ids = Array.from({ length: 5 }, (_, index) => {
+      const { id } = createEntity('candidate', { type: 'decision', text: `old proposal ${index}`, author: 'codex' }, workspace.dir);
+      saveCandidate({ ...loadCandidate(id, workspace.dir), created_at }, workspace.dir);
+      return id;
+    });
+    for (const id of ids) {
+      const { logs, errors } = captureConsole(() => runStaleResolve(id, { cwd: workspace.dir }));
+      assert.deepEqual(errors, []);
+      assert.ok(logs.some((l) => l.includes(`candidate ${id}: pending → rejected`)));
+    }
+    assert.deepEqual(listCandidates(undefined, workspace.dir), []);
+    const archived = listArchivedCandidates('rejected', workspace.dir);
+    assert.equal(archived.length, 5);
+    assert.ok(archived.every((c) => c.status === 'rejected' && c.resolution_reason === 'resolved via brainclaw stale resolve'));
+    assert.equal(checkCircuitBreaker('codex', workspace.dir).tripped, false);
   });
 
   it('resolve <unknown-id> exits with a helpful error', () => {

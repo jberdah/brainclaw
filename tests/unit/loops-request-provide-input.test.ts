@@ -24,6 +24,7 @@
  *
  * Direct verb calls against a tmpdir cwd keep the suite fast and isolated.
  */
+import '../helpers/isolate.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -172,6 +172,16 @@ export function scopeAlreadyClaimedWarning(input: {
   scope: string;
   existingAgent: string;
   existingClaimId: string;
+  /** The holder's assignment, when `bclaw_dispatch_status` can reach it from the caller's project. */
+  existingAssignmentId?: string;
+  /** The project that holds the claim, when the caller named one. */
+  project?: string;
+  /**
+   * The reroute call to propose, built from the caller's own request. Leave it
+   * out while the holder may be at work: a reroute does not stop its process,
+   * and gives its worktree to someone else.
+   */
+  reroute?: Record<string, unknown>;
 }): StructuredWarningInput {
   return {
     code: 'scope_already_claimed',
@@ -182,16 +192,22 @@ export function scopeAlreadyClaimedWarning(input: {
       existing_claim_id: input.existingClaimId,
     },
     next_actions: [
-      {
-        tool: 'bclaw_get',
-        args: { entity: 'claim', id: input.existingClaimId },
-        when: 'see who holds the scope and since when before creating a second claim on it',
-      },
-      {
+      input.existingAssignmentId
+        ? {
+            tool: 'bclaw_dispatch_status',
+            args: { target_id: input.existingAssignmentId },
+            when: `first: see whether ${input.existingAgent} is still at work, or has a result to harvest`,
+          }
+        : {
+            tool: 'bclaw_get',
+            args: { entity: 'claim', id: input.existingClaimId, ...(input.project ? { project: input.project } : {}) },
+            when: 'first: see who holds the scope, and since when',
+          },
+      ...(input.reroute ? [{
         tool: 'bclaw_coordinate',
-        args: { intent: 'reroute', task: `Reassign work on ${input.scope}`, scope: input.scope },
-        when: 'hand the existing claim to another agent instead of double-claiming the scope',
-      },
+        args: input.reroute,
+        when: `only once you know that ${input.existingAgent} has stopped and left nothing to harvest: move the scope to another agent`,
+      }] : []),
     ],
   };
 }

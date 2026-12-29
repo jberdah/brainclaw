@@ -6,6 +6,7 @@
  *
  * References: pln_af02bf54, pln_e3fc23c4
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

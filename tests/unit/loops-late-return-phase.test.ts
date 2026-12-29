@@ -21,6 +21,7 @@
  * documented as "not enforced until lock/idempotency wiring lands", so building
  * CAS here would front-run a project-wide decision.
  */
+import '../helpers/isolate.js';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

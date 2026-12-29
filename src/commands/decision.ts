@@ -1,4 +1,4 @@
-import { resolveCurrentAgentName } from '../core/agent-registry.js';
+import { resolveCurrentAgentName, writerProvenance } from '../core/agent-registry.js';
 import { loadConfig } from '../core/config.js';
 import { scanText } from '../core/security.js';
 import { requireInitialized } from '../core/guards.js';
@@ -34,9 +34,11 @@ export function runDecision(text: string, options: DecisionOptions = {}): void {
     }
   }
 
+  const writer = resolveCurrentAgentName(cwd);
   const result = createDecision({
     text,
-    author: options.author ?? resolveCurrentAgentName(cwd),
+    author: options.author ?? writer,
+    provenance: writerProvenance({ name: writer }, cwd),
     outcome: options.outcome,
     tags: options.tag,
     relatedPaths: options.path,

@@ -11,6 +11,7 @@
  * `node` round-trip validates the mechanism end-to-end without needing
  * claude/codex installed (the agent-specific shim still needs live validation).
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -149,7 +150,8 @@ describe('ack-wrap spawn round-trip (pln#520 step 4)', () => {
     assert.equal(fs.readFileSync(getRuntimeLogPath(workspace, id, 'stdout'), 'utf8'), 'prompt-through-stdin');
     if (process.platform === 'win32') {
       const promptPath = `${getRuntimeSignalPath(workspace, id, 'ack')}.stdin`;
-      assert.equal(fs.existsSync(promptPath), false, 'wrapper removes the per-run prompt file');
+      // The wrapper deletes it after writing the sentinel, not before.
+      assert.equal(await waitFor(() => !fs.existsSync(promptPath), 5000), true, 'wrapper removes the per-run prompt file');
     }
   });
 });

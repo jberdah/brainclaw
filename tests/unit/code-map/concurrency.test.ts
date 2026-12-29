@@ -13,6 +13,7 @@
  * process.kill(pid,0) liveness check and must block. Everything runs in an
  * os.tmpdir() project; nothing touches the real <repo>/.brainclaw/code store.
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

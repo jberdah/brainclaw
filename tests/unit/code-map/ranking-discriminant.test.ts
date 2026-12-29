@@ -13,6 +13,7 @@
  * These are pure unit assertions on the exported `scoreEntry` — the ranking core
  * find() sorts on — so they pin the discriminant without needing an on-disk index.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { scoreEntry, isTestPath } from '../../../src/core/code-map/query.js';

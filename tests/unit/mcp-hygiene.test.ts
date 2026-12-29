@@ -4,6 +4,7 @@
  *  2. cross-project escape attempt matrix (abs path, ../ traversal, unlinked sibling)
  *  3. session pinning across 3+ consecutive tool calls
  */
+import '../helpers/isolate.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

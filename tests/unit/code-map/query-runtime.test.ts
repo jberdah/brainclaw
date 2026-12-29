@@ -6,6 +6,7 @@
  * re-exports, local export clauses, multi-declarator ordinals) and prove the
  * compile-once query cache is reused process-wide rather than recompiled per file.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

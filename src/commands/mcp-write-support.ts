@@ -16,16 +16,19 @@ import {
   findAgentIdentityById,
   findAgentIdentityByName,
   normalizeAgentName,
+  processProvenance,
   requireMinimumTrustLevel,
   requireRegisteredAgentIdentity,
   resolveCurrentAgentIdentity,
   resolveOrAutoRegisterAgentIdentity,
+  writerProvenance,
 } from '../core/agent-registry.js';
 import { loadClaim } from '../core/claims.js';
 import { loadConfig } from '../core/config.js';
 import { isObserverMode } from '../core/observer-mode.js';
 import { buildOperationalIdentity, loadCurrentSession, loadSessionById, saveCurrentSession } from '../core/identity.js';
 import type { ResolvedEffectiveCwd } from '../core/store-resolution.js';
+import type { Provenance } from '../core/schema.js';
 import { scanText } from '../core/security.js';
 import { toolResponse, type McpToolResponse, type McpToolErrorShape } from './mcp-contract.js';
 
@@ -127,6 +130,25 @@ export function resolveConnectionPrincipal(cwd?: string, sessionId?: string): Pi
 
   principalCache = { key, value };
   return value;
+}
+
+/**
+ * Provenance of a record written over this connection. The claim binding, then
+ * the identity the environment names, win over `fallback` (the identity the call
+ * resolved to): a curator may write under another agent's or a human's name, and
+ * that name is attribution, not the writer.
+ */
+export function connectionProvenance(
+  fallback: { agent_name?: string; agent_id?: string },
+  cwd?: string,
+  sessionId?: string,
+): Provenance {
+  const principal = resolveConnectionPrincipal(cwd, sessionId);
+  if (principal?.source === 'claim_binding') {
+    return writerProvenance({ name: principal.agent_name, id: principal.agent_id, sessionId }, cwd);
+  }
+  const named = fallback.agent_name || fallback.agent_id ? fallback : principal;
+  return processProvenance({ name: named?.agent_name, id: named?.agent_id, sessionId, viaMcp: true }, cwd);
 }
 
 export function resolveMutationIdentity(args: Record<string, unknown>, fields: { nameField: string; idField: string }, cwd?: string, sessionId?: string) {

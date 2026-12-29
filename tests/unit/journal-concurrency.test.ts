@@ -17,6 +17,7 @@
  * (e2e lane): its spawned children must not run under the c8 coverage gate,
  * which exports NODE_V8_COVERAGE inherited by child processes (pln#622 PR0a).
  */
+import '../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

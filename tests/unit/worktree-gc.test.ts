@@ -1,10 +1,11 @@
+import '../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { cleanMergedWorktrees, gcWorktreeIfHarvested } from '../../src/core/worktree.js';
+import { cleanMergedWorktrees, gcWorktreeIfHarvested, worktreesBaseDir } from '../../src/core/worktree.js';
 
 /**
  * pln#594 — gcWorktreeIfHarvested: safe garbage-collection of a dispatched
@@ -188,6 +189,31 @@ describe('cleanMergedWorktrees — active-claim gate (incident 2026-08-10)', () 
     assert.ok(result.skipped.some((s) => pathKey(s.path) === wtKey && s.reason === 'active claim'));
   });
 
+  it('a claim of the main store protects its lane when the clean runs from another worktree', () => {
+    const { repo, wt } = makeRepoWithWorktree('feature/current');
+    const lane = `${wt}-lane`;
+    cleanup.push(lane);
+    git(['worktree', 'add', '-b', 'lane/live-elsewhere', lane, 'HEAD'], repo);
+    writeClaim(repo, lane);
+    // Uncommitted work keeps the current worktree out of the way: only the lane is at stake.
+    fs.writeFileSync(path.join(wt, 'wip.txt'), 'wip\n');
+    cleanMergedWorktrees(wt, {});
+    assert.equal(fs.existsSync(path.join(lane, '.git')), true, 'live lane left intact');
+
+    // Same when a sidecar sits in the main worktree.
+    fs.writeFileSync(path.join(repo, '.brainclaw-worktree.json'), '{}');
+    cleanMergedWorktrees(wt, {});
+    assert.equal(fs.existsSync(path.join(lane, '.git')), true, 'live lane left intact with a sidecar');
+  });
+
+  it('a claim protects its lane when the store sits in a subdirectory of the repository', () => {
+    const { repo, wt } = makeRepoWithWorktree('lane/nested-store');
+    const project = path.join(repo, 'packages', 'app');
+    writeClaim(project, wt);
+    cleanMergedWorktrees(project, {});
+    assert.equal(fs.existsSync(path.join(wt, '.git')), true, 'live lane left intact');
+  });
+
   it('a released claim does not protect — the same worktree becomes GC-able again', () => {
     const { repo, wt } = makeRepoWithWorktree('lane/released');
     writeClaim(repo, wt, { status: 'released' });
@@ -229,5 +255,81 @@ describe('cleanMergedWorktrees — active-claim gate (incident 2026-08-10)', () 
     const result = cleanMergedWorktrees(repo, {});
     assert.equal(fs.existsSync(path.join(wt, 'agent-scratch.txt')), true, 'orphan dir with active claim preserved');
     assert.ok(!result.removed.some((p) => pathKey(p) === wtKey));
+  });
+});
+
+describe('cleanMergedWorktrees — never destroys work in progress (incident 2026-12-29)', () => {
+  const commit = (cwd: string, file: string): void => {
+    fs.writeFileSync(path.join(cwd, file), `${file}\n`);
+    git(['add', file], cwd);
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-m', file], cwd);
+  };
+
+  it('keeps the worktree it runs from, after master was merged into its branch', () => {
+    const { repo, wt } = makeRepoWithWorktree('feature/x');
+    commit(wt, 'feature.txt');
+    commit(repo, 'master.txt');
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'merge', '--no-edit', 'master'], wt);
+    assert.deepEqual(cleanMergedWorktrees(wt, { force: true }).removed, []);
+    assert.equal(fs.existsSync(path.join(wt, 'feature.txt')), true);
+
+    // Landed on master since: still not while the command runs from it.
+    git(['merge', '--ff-only', 'feature/x'], repo);
+    assert.deepEqual(cleanMergedWorktrees(wt, {}).removed, []);
+    assert.equal(fs.existsSync(path.join(wt, 'feature.txt')), true);
+    assert.equal(cleanMergedWorktrees(repo, {}).removed.length, 1, 'removed from the main worktree');
+    assert.equal(fs.existsSync(wt), false);
+  });
+
+  /** Runs `fn` with a throwaway home folder, reached through a link. */
+  function withLinkedHome(fn: () => void): void {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-gc-home-'));
+    const link = `${home}-link`;
+    fs.symlinkSync(home, link, 'junction');
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = process.env.USERPROFILE = link;
+    try {
+      fn();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      fs.unlinkSync(link);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it('does not take a live worktree for an orphan when the home folder is reached through a link', () => {
+    const { repo } = makeRepoWithWorktree('lane/other');
+    withLinkedHome(() => {
+      const live = path.join(worktreesBaseDir(repo), 'live');
+      git(['worktree', 'add', '-b', 'lane/live', live, 'HEAD'], repo);
+      fs.writeFileSync(path.join(live, 'work.txt'), 'uncommitted\n');
+      cleanMergedWorktrees(repo, {});
+      assert.equal(fs.existsSync(path.join(live, 'work.txt')), true);
+    });
+  });
+
+  it('removes nothing when git cannot list the worktrees', () => {
+    const { repo } = makeRepoWithWorktree('lane/unlisted');
+    withLinkedHome(() => {
+      const live = path.join(worktreesBaseDir(repo), 'live');
+      fs.mkdirSync(live, { recursive: true });
+      fs.writeFileSync(path.join(live, 'work.txt'), 'uncommitted\n');
+      fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'broken');
+      assert.deepEqual(cleanMergedWorktrees(repo, {}).removed, []);
+      assert.equal(fs.existsSync(path.join(live, 'work.txt')), true);
+    });
+  });
+
+  it('keeps a merged worktree whose status cannot be read', () => {
+    const { repo, wt } = makeRepoWithWorktree('lane/unreadable');
+    fs.writeFileSync(path.join(wt, 'work.txt'), 'uncommitted\n');
+    const gitDir = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: wt, encoding: 'utf-8' }).stdout.trim();
+    fs.writeFileSync(path.join(gitDir, 'index'), 'not an index');
+    const result = cleanMergedWorktrees(repo, {});
+    assert.deepEqual(result.skipped.map((s) => s.reason), ['status unreadable']);
+    assert.equal(fs.existsSync(path.join(wt, 'work.txt')), true);
   });
 });

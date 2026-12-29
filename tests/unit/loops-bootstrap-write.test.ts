@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -10,6 +11,7 @@ import {
   type LoopArtifact,
   type LoopThread,
 } from '../../src/core/loops/index.js';
+import { ArtifactResolverError } from '../../src/core/loops/artifact-resolver.js';
 
 /**
  * pln#512 step 1 — writeProjectMdSafe IMPL tests.
@@ -202,5 +204,95 @@ describe('writeProjectMdSafe (pln#512 step 1)', () => {
     assert.equal(got, 'line 1\nline 2\nline 3\n');
     const leftover = fs.readdirSync(f.cwd).filter((e) => e.endsWith('.tmp'));
     assert.deepEqual(leftover, [], 'no .tmp file should remain after atomic rename');
+  });
+
+  // The ref is a name chosen by a worker. Every case declares the TRUE hash and
+  // size of the secret, so only the containment check can refuse it.
+  describe('worker-supplied ref containment', () => {
+    const SECRET = 'outside the artifacts directory\n';
+
+    function pointAt(f: Fixture, ref: string): void {
+      f.loop.artifacts[0].body = JSON.stringify({
+        ref,
+        byte_count: Buffer.byteLength(SECRET, 'utf8'),
+        sha256: crypto.createHash('sha256').update(SECRET, 'utf8').digest('hex'),
+      });
+    }
+
+    function assertRefused(f: Fixture, ref: string): void {
+      pointAt(f, ref);
+      for (const opts of [undefined, { approved_artifact_id: f.loop.artifacts[0].artifact_id }]) {
+        assert.throws(
+          () => writeProjectMdSafe(f.loop, f.cwd, opts),
+          (e: unknown) => e instanceof ArtifactResolverError && e.code === 'containment_violation',
+          ref,
+        );
+      }
+      assert.equal(fs.existsSync(path.join(f.cwd, 'PROJECT.md')), false, `${ref}: nothing may be written`);
+    }
+
+    it('refuses relative, mixed-separator, absolute, drive-letter and UNC refs', () => {
+      const f = make();
+      const secretPath = path.join(f.cwd, 'secret.txt');
+      fs.writeFileSync(secretPath, SECRET, 'utf8');
+      // artifacts -> <loop> -> threads -> loops -> .brainclaw -> cwd
+      const up = '../../../../../secret.txt';
+      for (const ref of [
+        up,
+        up.replaceAll('/', '\\'),
+        '..\\../..\\../../secret.txt',
+        `sub/../${up}`,
+        secretPath,
+        secretPath.replaceAll('\\', '/'),
+        'C:\\secret.txt',
+        'C:secret.txt',
+        '\\secret.txt',
+        '//server/share/secret.txt',
+        '\\\\server\\share\\secret.txt',
+        `\\\\?\\${secretPath}`,
+      ]) {
+        assertRefused(f, ref);
+      }
+    });
+
+    it('refuses a directory link inside, or in place of, the artifacts directory', () => {
+      const f = make();
+      const outside = path.join(f.cwd, 'outside');
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'secret.txt'), SECRET, 'utf8');
+      const artifactsDir = path.dirname(f.refPath);
+
+      // 'junction' needs no privilege on Windows and is ignored on POSIX.
+      fs.symlinkSync(outside, path.join(artifactsDir, 'sub'), 'junction');
+      assertRefused(f, 'sub/secret.txt');
+
+      fs.rmSync(artifactsDir, { recursive: true, force: true });
+      fs.symlinkSync(outside, artifactsDir, 'junction');
+      assertRefused(f, 'secret.txt');
+    });
+
+    it('still accepts a ref in a subdirectory of the artifacts directory', () => {
+      const f = make();
+      const nested = path.join(path.dirname(f.refPath), 'drafts');
+      fs.mkdirSync(nested);
+      fs.writeFileSync(path.join(nested, 'final.md'), SECRET, 'utf8');
+      pointAt(f, 'drafts/final.md');
+      assert.equal(writeProjectMdSafe(f.loop, f.cwd).written, true);
+    });
+  });
+
+  it('refuses a payload that differs from the declared size or hash', () => {
+    const f = make();
+    fs.writeFileSync(f.refPath, `${FINAL_BODY}added after the attach\n`, 'utf8');
+    assert.throws(
+      () => writeProjectMdSafe(f.loop, f.cwd),
+      (e: unknown) => e instanceof ArtifactResolverError && e.code === 'byte_count_mismatch',
+    );
+    fs.writeFileSync(f.refPath, FINAL_BODY.replace('Generated', 'Tampered!'), 'utf8');
+    assert.throws(
+      () => writeProjectMdSafe(f.loop, f.cwd),
+      (e: unknown) => e instanceof ArtifactResolverError && e.code === 'sha256_mismatch',
+    );
+    assert.equal(fs.existsSync(path.join(f.cwd, 'PROJECT.md')), false);
   });
 });

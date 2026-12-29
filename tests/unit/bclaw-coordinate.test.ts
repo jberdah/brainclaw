@@ -7,9 +7,9 @@ import { CoordinateRequestSchema } from '../../src/core/facade-schema.js';
 import { loadConfig as loadProjectConfig, saveConfig as saveProjectConfig } from '../../src/core/config.js';
 import { getSpawnableAgents } from '../../src/core/agent-capability.js';
 import { ALL_TOOLS, executeMcpToolCall } from '../../src/commands/mcp.js';
-import { findLatestAgentRunForAssignment } from '../../src/core/agentruns.js';
-import { loadAssignment } from '../../src/core/assignments.js';
-import { listClaims } from '../../src/core/claims.js';
+import { findLatestAgentRunForAssignment, transitionAgentRun } from '../../src/core/agentruns.js';
+import { listAssignments, loadAssignment } from '../../src/core/assignments.js';
+import { listClaims, saveClaim } from '../../src/core/claims.js';
 import { readInbox } from '../../src/core/messaging.js';
 import { getReservation, listReservations, deriveTurnId } from '../../src/core/loops/attempt-reservation.js';
 import { listLoops } from '../../src/core/loops/store.js';
@@ -349,7 +349,7 @@ describe('bclaw_coordinate — side effects', () => {
   // ── assign ──────────────────────────────────────────────
 
   describe('intent=assign', () => {
-    it('creates a claim and writes an inbox message per target agent', async () => {
+    it('creates a claim and writes an inbox message for the target agent', async () => {
       const response = await coordinate(workspace, {
         intent: 'assign',
         task: 'Refactor delivery module',
@@ -482,6 +482,146 @@ describe('bclaw_coordinate — side effects', () => {
       assert.equal(claimEffects[0]?.action, 'reuse', 'Duplicate assign should report claim reuse');
     });
 
+    /** Calls assign, expects a refusal, and proves that the store did not change. */
+    async function refusedAssign(targetAgents: string[] | undefined, scope: string) {
+      const snapshot = () => ({
+        claims: listClaims(workspace.dir),
+        assignments: listAssignments(workspace.dir),
+        inboxes: ['codex', 'github-copilot', 'claude-code']
+          .map((agent) => readInbox({ agent }, workspace.dir).messages.map((m) => m.id)),
+      });
+      const before = snapshot();
+      const outcome = await executeMcpToolCall({
+        name: 'bclaw_coordinate',
+        args: { intent: 'assign', task: 'Take over the module', scope, targetAgents, agent: 'claude-code' },
+        cwd: workspace.dir,
+      });
+      assert.equal(outcome.response.isError, true, JSON.stringify(outcome.response));
+      assert.deepEqual(snapshot(), before, 'a refused assign must leave no claim, assignment or message');
+      return (outcome.response.structuredContent as {
+        error: {
+          kind: string; message: string;
+          details: { existing_claim_id?: string; next_actions: Array<{ tool: string; args: Record<string, unknown> }> };
+        };
+      }).error;
+    }
+
+    /** Assigns `scope` to codex and makes its run look like a worker that lives as long as this test. */
+    async function assignToLiveCodex(scope: string) {
+      await coordinate(workspace, { intent: 'assign', task: 'Job one', scope, targetAgents: ['codex'], agent: 'claude-code' });
+      const claim = listClaims(workspace.dir).find((c) => c.status === 'active')!;
+      const run = findLatestAgentRunForAssignment(claim.assignment_id!, workspace.dir)!;
+      transitionAgentRun(run.id, 'running', { pid: process.pid }, workspace.dir);
+      return { claim, run };
+    }
+
+    it('refuses a scope that another agent holds, and the proposed reroute works', async () => {
+      const scope = 'src/core/held.ts';
+      await coordinate(workspace, { intent: 'assign', task: 'First', scope, targetAgents: ['codex'], agent: 'claude-code' });
+      const held = listClaims(workspace.dir).find((c) => c.status === 'active')!;
+
+      const error = await refusedAssign(['github-copilot'], scope);
+      assert.equal(error.kind, 'scope_already_claimed');
+      assert.ok(error.message.includes('codex') && error.message.includes(held.id), error.message);
+      assert.equal(error.details.existing_claim_id, held.id);
+
+      const [inspect, reroute] = error.details.next_actions;
+      assert.deepEqual([inspect.tool, inspect.args], ['bclaw_dispatch_status', { target_id: held.assignment_id }]);
+      assert.equal(reroute.args.intent, 'reroute');
+      await coordinate(workspace, { ...reroute.args, agent: 'claude-code' });
+      const active = listClaims(workspace.dir).filter((c) => c.status === 'active');
+      assert.deepEqual(active.map((c) => [c.agent, c.scope]), [['github-copilot', scope]]);
+      const brief = readInbox({ agent: 'github-copilot' }, workspace.dir).messages.find((m) => m.type === 'assign');
+      assert.ok(brief?.text.includes('# Assignment: Take over the module'), 'the new worker gets the work that was asked for');
+    });
+
+    it('does not propose a reroute while the holder may be at work', async () => {
+      const { claim } = await assignToLiveCodex('src/live.ts');
+      const error = await refusedAssign(['github-copilot'], 'src/live.ts');
+      assert.equal(error.kind, 'scope_already_claimed');
+      assert.deepEqual(
+        error.details.next_actions.map((a) => [a.tool, a.args]),
+        [['bclaw_dispatch_status', { target_id: claim.assignment_id }]],
+      );
+
+      // A claim that an agent took by itself has no run: its age and its session speak for it.
+      saveClaim({
+        id: 'clm_direct', agent: 'codex', scope: 'src/direct.ts', description: 'taken by the agent itself',
+        created_at: new Date().toISOString(), status: 'active',
+      }, workspace.dir);
+      const direct = await refusedAssign(['github-copilot'], 'src/direct.ts');
+      assert.deepEqual(
+        direct.details.next_actions.map((a) => [a.tool, a.args]),
+        [['bclaw_get', { entity: 'claim', id: 'clm_direct' }]],
+      );
+    });
+
+    it('refuses a second job for the holder itself while its worker runs, and reuses the claim afterwards', async () => {
+      const scope = 'src/other.ts';
+      const { claim, run } = await assignToLiveCodex(scope);
+      for (const targets of [['codex'], ['codex', 'github-copilot']]) {
+        const error = await refusedAssign(targets, scope);
+        assert.equal(error.kind, 'scope_already_claimed');
+        assert.ok(error.message.includes(claim.assignment_id!), error.message);
+      }
+
+      transitionAgentRun(run.id, 'failed', { status_reason: 'exit code 1' }, workspace.dir);
+      const response = await coordinate(workspace, { intent: 'assign', task: 'Try again', scope, targetAgents: ['codex'], agent: 'claude-code' });
+      assert.equal((response.result.delivery_plan as Array<{ claim_id: string }>)[0].claim_id, claim.id);
+    });
+
+    it('recognises a held scope whatever the spelling of its path', async () => {
+      await coordinate(workspace, { intent: 'assign', task: 'First', scope: 'src/core', targetAgents: ['codex'], agent: 'claude-code' });
+      const held = listClaims(workspace.dir).find((c) => c.status === 'active')!;
+      const windowsOnly = process.platform === 'win32' ? ['SRC/Core'] : [];
+      for (const spelling of ['src/core/', './src/core', 'src\\core', 'src\\core\\', ...windowsOnly]) {
+        const error = await refusedAssign(['github-copilot'], spelling);
+        assert.equal(error.details.existing_claim_id, held.id, spelling);
+        assert.ok(error.message.includes("'src/core'"), error.message);
+        assert.equal(error.details.next_actions[1].args.scope, 'src/core', 'the reroute names the scope as the claim does');
+      }
+      await coordinate(workspace, { intent: 'assign', task: 'Again', scope: 'src/core/', targetAgents: ['codex'], agent: 'claude-code' });
+      assert.deepEqual(listClaims(workspace.dir).map((c) => c.id), [held.id], 'the same agent reuses its claim');
+
+      // The branch of a long scope carries a digest: a trailing slash must not hide the holder.
+      const long = `src/${'deep/'.repeat(12)}module`;
+      await coordinate(workspace, { intent: 'assign', task: 'First', scope: long, targetAgents: ['codex'], agent: 'claude-code' });
+      assert.equal((await refusedAssign(['github-copilot'], `${long}/`)).kind, 'scope_already_claimed');
+    });
+
+    it('refuses several targets for one scope before the first of them gets it', async () => {
+      const scope = 'src/core/shared.ts';
+      const free = await refusedAssign(['codex', 'github-copilot'], scope);
+      assert.equal(free.kind, 'assign_requires_single_target');
+      // The same agent twice would be two workers in one worktree.
+      assert.equal((await refusedAssign(['codex', 'codex'], scope)).kind, 'assign_requires_single_target');
+      // No target means every spawnable agent.
+      assert.equal((await refusedAssign(undefined, scope)).kind, 'assign_requires_single_target');
+
+      await coordinate(workspace, { ...free.details.next_actions[0].args, agent: 'claude-code' });
+      const held = listClaims(workspace.dir).filter((c) => c.status === 'active');
+      assert.deepEqual(held.map((c) => c.agent), ['codex'], 'the proposed retry assigns the scope to one agent');
+
+      const byOther = await refusedAssign(['github-copilot', 'claude-code'], scope);
+      assert.equal(byOther.kind, 'scope_already_claimed');
+      const byTarget = await refusedAssign(['github-copilot', 'codex'], scope);
+      assert.equal(byTarget.kind, 'assign_requires_single_target');
+      for (const error of [byOther, byTarget]) {
+        assert.ok(error.message.includes(held[0].id), error.message);
+        assert.equal(error.details.existing_claim_id, held[0].id);
+      }
+      assert.deepEqual(byTarget.details.next_actions[0].args.targetAgents, ['codex'], 'proposes the agent that holds the scope');
+    });
+
+    it('still skips an invalid target and assigns the scope to the valid one', async () => {
+      const response = await coordinate(workspace, {
+        intent: 'assign', task: 'One valid target', scope: 'src/core/one-valid.ts',
+        targetAgents: ['definitely-missing-agent', 'codex'], agent: 'claude-code',
+      });
+      assert.equal((response.result.delivery_plan as unknown[]).length, 1);
+      assert.ok(response.warnings.some((w) => w.includes('agent_validation_failed')));
+    });
+
     // pln#626 Phase 1 (rework) — the primary spawn path must be as honest as
     // consult/ideate: an autoExecute:false assign is a manual handoff, and the
     // reason must reach BOTH the delivery entry AND the top-level FacadeResponse
@@ -583,6 +723,23 @@ describe('bclaw_coordinate — side effects', () => {
   // ── reroute ─────────────────────────────────────────────
 
   describe('intent=reroute', () => {
+    it('refuses to move a scope that a third agent holds under another spelling, before releasing anything', async () => {
+      for (const [id, agent, scope] of [['clm_a', 'codex', 'src/core'], ['clm_b', 'claude-code', 'src/core/']]) {
+        saveClaim({
+          id, agent, scope, description: 'taken by the agent itself', created_at: new Date().toISOString(), status: 'active',
+        }, workspace.dir);
+      }
+      const outcome = await executeMcpToolCall({
+        name: 'bclaw_coordinate',
+        args: { intent: 'reroute', task: 'Move it', scope: 'src/core', targetAgents: ['github-copilot'], agent: 'claude-code' },
+        cwd: workspace.dir,
+      });
+      assert.equal(outcome.response.isError, true, JSON.stringify(outcome.response));
+      assert.match(outcome.response.content?.[0]?.text ?? '', /clm_b/);
+      assert.deepEqual(listClaims(workspace.dir).map((c) => c.status), ['active', 'active']);
+      assert.equal(listAssignments(workspace.dir).length, 0);
+    });
+
     it('releases old claim, creates new one, and writes inbox message', async () => {
       await coordinate(workspace, {
         intent: 'assign',
@@ -1343,6 +1500,40 @@ describe('bclaw_coordinate — cross-project routing (pln#359 phase 1b)', () => 
     assert.equal(response.status, 'ok');
     assert.equal(listClaims(sourceWorkspace.dir).filter((c) => c.status === 'active').length, 1);
     assert.ok(!(response.warnings ?? []).some((warning) => warning.includes('cross-project')));
+  });
+
+  it('a refused assign proposes follow-up calls that stay in the target project', async () => {
+    const scope = 'src/index.ts';
+    const assign = (extra: Record<string, unknown>) => executeMcpToolCall({
+      name: 'bclaw_coordinate',
+      args: { intent: 'assign', scope, autoExecute: false, agent: 'claude-code', ...extra },
+      cwd: sourceWorkspace.dir,
+    });
+    type NextActions = Array<{ tool: string; args: Record<string, unknown> }>;
+    const nextActions = (outcome: Awaited<ReturnType<typeof assign>>) =>
+      (outcome.response.structuredContent as { error: { details: { next_actions: NextActions } } }).error.details.next_actions;
+    const holders = (workspace: TestWorkspace) =>
+      listClaims(workspace.dir).filter((c) => c.status === 'active').map((c) => c.agent);
+
+    // The same scope is held in both projects.
+    await assign({ task: 'source work', targetAgents: ['codex'] });
+    await assign({ task: 'target work', targetAgents: ['codex'], project: 'target-project' });
+
+    const several = nextActions(await assign({
+      task: 'target work 2', targetAgents: ['codex', 'github-copilot'], project: 'target-project',
+    }));
+    const refused = nextActions(await assign({ task: 'target work 2', targetAgents: ['github-copilot'], project: 'target-project' }));
+    for (const action of [...several, ...refused]) {
+      assert.equal(action.args.project, 'target-project', JSON.stringify(action));
+    }
+    const consult = several.find((a) => a.args.intent === 'consult')!;
+    await coordinate(sourceWorkspace, { ...consult.args, agent: 'claude-code' });
+    assert.ok(readInbox({ agent: 'github-copilot' }, targetWorkspace.dir).messages.some((m) => m.type === 'rfc'));
+
+    const reroute = refused.find((a) => a.args.intent === 'reroute')!;
+    assert.equal(reroute.args.task, 'target work 2');
+    await coordinate(sourceWorkspace, { ...reroute.args, agent: 'claude-code' });
+    assert.deepEqual([holders(sourceWorkspace), holders(targetWorkspace)], [['codex'], ['github-copilot']]);
   });
 
   it('rejects an unknown project name with validation_error from resolveProjectCwd', async () => {

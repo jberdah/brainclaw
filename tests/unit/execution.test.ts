@@ -3,6 +3,7 @@
  *
  * Covers: canSpawnAgent, executeDispatchedCommand, attemptExecution
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

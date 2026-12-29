@@ -929,7 +929,9 @@ export function runHygieneReport(options: DoctorOptions = {}): HygieneReport {
     return nowMs - new Date(anchor).getTime();
   };
   const offered_park_candidates = offered.filter((a) => heartbeatAgeMs(a) > policy.assignment_offered_ttl_ms).length;
-  const accepted_park_candidates = accepted.filter((a) => heartbeatAgeMs(a) > policy.assignment_accepted_ttl_ms).length;
+  // Same clock as the sweeper: an implicit acceptance leaves the heartbeat as it was.
+  const accepted_park_candidates = accepted.filter((a) =>
+    heartbeatAgeMs({ ...a, last_heartbeat_at: a.accepted_at ?? a.last_heartbeat_at }) > policy.assignment_accepted_ttl_ms).length;
 
   const handoffParkDry = parkServedAutoHandoffs(
     cwd ?? process.cwd(),
@@ -1784,6 +1786,30 @@ export function runDoctor(options: DoctorOptions = {}): void {
   if (!options.json) {
     console.log('');
     console.log(`Reflective memory: ${pending.length} pending, ${accepted.length} accepted, ${rejected.length} rejected`);
+  }
+
+  // Until 1.28.8, bclaw_transition archived an accepted proposal without promoting it.
+  const unpromoted = accepted.filter((c) => c.status === 'pending');
+  if (unpromoted.length > 0) {
+    const message = `${unpromoted.length} accepted candidate(s) never reached memory: ${unpromoted.map((c) => `${c.id} (${c.type})`).join(', ')}. For each, run \`brainclaw accept <id> --by <reviewer>\` to promote it or \`brainclaw reject <id> --by <reviewer>\` to drop it.`;
+    checks.push({
+      name: 'unpromoted_candidates',
+      status: 'warn',
+      message,
+      details: unpromoted.map((c) => ({
+        id: c.id,
+        type: c.type,
+        created_at: c.created_at,
+        text: truncateDoctorSnippet(c.text),
+        suggested_action: `brainclaw accept ${c.id} --by <reviewer>`,
+      })),
+    });
+    if (!options.json) {
+      console.warn(`⚠ ${message}`);
+    }
+    hasIssues = true;
+  } else {
+    checks.push({ name: 'unpromoted_candidates', status: 'ok', message: 'Every accepted candidate was promoted to memory' });
   }
 
   // Governance checks

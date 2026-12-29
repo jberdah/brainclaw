@@ -5,6 +5,7 @@
  * entities from all stores in the chain (not just the local store), and that
  * --local-only opts back to single-store behaviour.
  */
+import '../helpers/isolate.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

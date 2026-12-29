@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { archiveCandidate, listCandidates, saveCandidate } from '../../src/core/candidates.js';
+import { archiveCandidate, listArchivedCandidates, listCandidates, saveCandidate } from '../../src/core/candidates.js';
 import { saveClaim } from '../../src/core/claims.js';
 import { loadConfig } from '../../src/core/config.js';
 import { writeContextMarker } from '../../src/core/freshness.js';
@@ -309,6 +309,51 @@ describe('commands/doctor', () => {
     assert.equal(afterParsed.metrics.stale_auto_candidates, 1);
     assert.equal(afterParsed.metrics.stale_auto_candidates_deleted, 1);
     assert.deepEqual(listCandidates('pending', workspace.dir).map((candidate) => candidate.id), ['cnd_stale_human']);
+  });
+
+  it('lists accepted candidates that never reached memory, without repairing them', () => {
+    for (const [id, type, status] of [
+      ['cnd_unpromoted_one', 'trap', 'pending'],
+      ['cnd_unpromoted_two', 'decision', 'pending'],
+      ['cnd_promoted', 'decision', 'accepted'],
+    ] as const) {
+      archiveCandidate({
+        id,
+        type,
+        text: `Candidate ${id}`,
+        created_at: iso(6),
+        author: workspace.currentAgent.agent_name,
+        tags: [],
+        status,
+        star_count: 0,
+        starred_by: [],
+        usage_count: 0,
+        usage_events: [],
+      }, 'accepted', workspace.dir);
+    }
+
+    const { logs } = captureConsole(() => runDoctor({ json: true, cwd: workspace.dir, fix: true }));
+    const parsed = JSON.parse(logs.at(-1) as string);
+    assert.equal(parsed.ok, false);
+    const check = parsed.checks.find((entry: { name: string }) => entry.name === 'unpromoted_candidates');
+    assert.equal(check.status, 'warn');
+    assert.match(check.message, /^2 accepted candidate\(s\) never reached memory: /);
+    assert.match(check.message, /cnd_unpromoted_one \(trap\)/);
+    assert.match(check.message, /cnd_unpromoted_two \(decision\)/);
+    assert.deepEqual(
+      check.details.map((d: { id: string; type: string; suggested_action: string }) => [d.id, d.type, d.suggested_action]).sort(),
+      [
+        ['cnd_unpromoted_one', 'trap', 'brainclaw accept cnd_unpromoted_one --by <reviewer>'],
+        ['cnd_unpromoted_two', 'decision', 'brainclaw accept cnd_unpromoted_two --by <reviewer>'],
+      ],
+    );
+    assert.deepEqual(
+      listArchivedCandidates('accepted', workspace.dir).map((c) => [c.id, c.status]).sort(),
+      [['cnd_promoted', 'accepted'], ['cnd_unpromoted_one', 'pending'], ['cnd_unpromoted_two', 'pending']],
+    );
+
+    const text = captureConsole(() => runDoctor({ cwd: workspace.dir }));
+    assert.ok(text.warns.some((line) => line.includes('brainclaw accept <id> --by <reviewer>') && line.includes('cnd_unpromoted_one (trap)')));
   });
 
   it('ignores agent-runtime protocol events in incomplete runtime session warnings', () => {

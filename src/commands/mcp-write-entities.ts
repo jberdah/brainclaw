@@ -23,9 +23,9 @@ import { createEntity, updateEntity, removeEntity, transitionEntity, type Transi
 import { relocateEntity } from '../core/operations/relocate.js';
 import { createPlan, deletePlan as deletePlanOp } from '../core/operations/plan.js';
 import type { PlanType, Priority } from '../core/schema.js';
-import { loadCandidate } from '../core/candidates.js';
+import { loadCandidate, loadUndecidedCandidate } from '../core/candidates.js';
 import { resolveCrossProjectWritableTarget, resolveProjectCwd, writeCrossProjectSignal } from '../core/cross-project.js';
-import { hasMinimumTrustLevel } from '../core/agent-registry.js';
+import { findAgentIdentityByName, hasMinimumTrustLevel, listAgentIdentities } from '../core/agent-registry.js';
 import { createEntityNextActions, transitionNextActions } from '../core/next-actions.js';
 import type { ResolvedEffectiveCwd } from '../core/store-resolution.js';
 import { acceptCandidate } from './accept.js';
@@ -33,7 +33,9 @@ import { rejectCandidate } from './reject.js';
 import { applyHandoffUpdates } from './update-handoff.js';
 import {
   ensureTrust,
+  resolveConnectionPrincipal,
   resolveMutationIdentity,
+  connectionProvenance,
   resolveCanonicalAuthor,
   renderAutoRepairWarning,
   scopeMetadataForTarget,
@@ -231,7 +233,7 @@ export function handleBclawCreateCandidate(payload: McpToolExecutionPayload, ctx
       ...(typeof args.narrative === 'string' ? { narrative: String(args.narrative) } : {}),
       ...(Array.isArray(args.related_paths) ? { related_paths: args.related_paths as string[] } : {}),
       ...(typeof args.plan_id === 'string' ? { plan_id: String(args.plan_id) } : {}),
-    }, cwd);
+    }, cwd, connectionProvenance(resolved.identity!, cwd, connectionSessionId));
     appendAuditEntry({
       actor: resolved.identity!.agent_name,
       actor_id: resolved.identity!.agent_id,
@@ -406,6 +408,7 @@ export function handleBclawCorrectHandoff(payload: McpToolExecutionPayload, _ctx
     author: resolvedIdentity.agent_name,
     author_id: resolvedIdentity.agent_id,
     session_id: connectionSessionId,
+    provenance: connectionProvenance(resolvedIdentity, cwd, connectionSessionId),
     review: undefined,
     supersedes: originalId,
   };
@@ -546,13 +549,25 @@ export function handleBclawCreate(payload: McpToolExecutionPayload, ctx: McpWrit
     } else if (data.agent === undefined) {
       data.agent = data.author;
     }
+    // Provenance names the writer, so an explicit author never feeds it: it
+    // comes from the connection, else from the identity args of the call.
+    const provenance = connectionProvenance(
+      rawData.author === undefined
+        ? { agent_name: actor, agent_id: actorId }
+        : {
+            agent_name: typeof args.agent === 'string' ? args.agent : undefined,
+            agent_id: typeof args.agentId === 'string' ? args.agentId : undefined,
+          },
+      cwd,
+      connectionSessionId,
+    );
 
     // S2 (pln#623): scan the primary text field on the MCP path, mirroring the
     // CLI write adapters (which scan the entity text before persisting).
     const createScan = scanMcpWriteText(typeof data.text === 'string' ? data.text : '', targetCwd);
     if (createScan.blockResponse) return { response: createScan.blockResponse };
 
-    const result = createEntity(entity, data, targetCwd);
+    const result = createEntity(entity, data, targetCwd, provenance);
     appendAuditEntry(
       { actor: actor ?? 'unknown', ...(actorId ? { actor_id: actorId } : {}), action: 'create', item_id: result.id, item_type: entity },
       targetCwd,
@@ -696,6 +711,103 @@ export function handleBclawMove(payload: McpToolExecutionPayload, _ctx: McpWrite
   }
 }
 
+/**
+ * Resolve who reviews a proposal of the project at `targetCwd`, and require the
+ * trust `brainclaw accept` requires. The server must know the caller by itself:
+ * a refused agent could otherwise review by naming the curator, in the call or
+ * when it starts its session, and a curator, who may write under another name
+ * elsewhere, reviews under its own. For another project, the caller is named by
+ * its own project and judged by the trust that name has in the target: resolved
+ * in the target directly, a caller nobody knows would become the only identity
+ * registered there, usually the human who created it.
+ */
+function resolveReviewer(
+  args: Record<string, unknown>,
+  cwd: string,
+  targetCwd: string,
+  sessionId?: string,
+): ReturnType<typeof ensureTrust> {
+  const fields = { nameField: 'agent', idField: 'agentId' };
+  const principal = resolveConnectionPrincipal(cwd, sessionId);
+  if (!principal) {
+    return {
+      error: {
+        kind: 'identity_error',
+        message: 'the server cannot match this connection to a registered agent, and a name given by the caller is no proof. '
+          + 'Register the agent and set BRAINCLAW_AGENT_NAME in the environment of its MCP server.',
+      },
+    };
+  }
+  const caller = resolveMutationIdentity(args, fields, cwd, sessionId);
+  if ('error' in caller) return caller;
+  const name = caller.identity.agent_name;
+  if (caller.identity.agent_id !== principal.agent_id) {
+    return {
+      error: {
+        kind: 'identity_error',
+        message: `the server knows this connection as '${principal.agent_name}', which cannot review under the name '${name}'. Omit the identity arguments.`,
+      },
+    };
+  }
+  if (path.resolve(targetCwd) === path.resolve(cwd)) return ensureTrust(args, fields, 'trusted', cwd, sessionId);
+  if (!findAgentIdentityByName(name, targetCwd)) {
+    return { error: { kind: 'trust_error', message: `Agent '${name}' is not registered in that project.` } };
+  }
+  return ensureTrust({ agent: name }, fields, 'trusted', targetCwd, sessionId);
+}
+
+/** bclaw_transition on a proposal is a review: same code and same trust rule as the CLI. */
+function reviewCandidate(
+  payload: McpToolExecutionPayload,
+  ctx: McpWriteEntitiesContext,
+  targetCwd: string,
+  id: string,
+  to: 'accepted' | 'rejected',
+): McpToolResponse {
+  const { args, cwd, connectionSessionId } = payload;
+  const { identity, error } = resolveReviewer(args, cwd, targetCwd, connectionSessionId);
+  if (!identity) {
+    // Throws when there is nothing left to review, which no reviewer could change.
+    loadUndecidedCandidate(id, targetCwd);
+    const reviewers = listAgentIdentities(targetCwd)
+      .filter((agent) => hasMinimumTrustLevel(agent.trust_level ?? 'contributor', 'trusted'))
+      .map((agent) => agent.agent_name);
+    const where = args.project ? `project '${String(args.project)}'` : 'this project';
+    const command = `brainclaw ${to === 'accepted' ? 'accept' : 'reject'} ${id} --by <reviewer>`;
+    return createToolErrorResponse(
+      error?.kind ?? 'trust_error',
+      `Candidate '${id}' was not ${to}: only a 'trusted' or 'curator' identity of ${where} can review a proposal. `
+      + (reviewers.length > 0
+        ? `Ask ${reviewers.join(' or ')} to run \`${command}\` there, or ask a curator to raise the caller with \`brainclaw set-trust <agent> --level trusted\`. `
+        : `Nobody has that level yet: \`brainclaw set-trust <reviewer> --level curator\` names the first reviewer, who can then run \`${command}\`. `)
+      + `Cause: ${error?.message ?? 'no identity resolved.'}`,
+      { ...(error?.details as Record<string, unknown> | undefined), reviewers },
+    );
+  }
+
+  const reason = typeof args.reason === 'string' ? args.reason : undefined;
+  const promoted = to === 'accepted' ? acceptCandidate(id, identity.agent_name, targetCwd, identity.agent_id, reason) : undefined;
+  const candidateId = (promoted ?? rejectCandidate(id, reason, identity.agent_name, targetCwd, identity.agent_id)).candidate_id;
+  const targetScope = scopeMetadataForTarget(args, targetCwd, ctx.scopeInfo);
+  return toolResponse({
+    content: [{
+      type: 'text',
+      text: `✔ candidate ${candidateId}: pending → ${to}${promoted ? `, promoted to ${promoted.candidate_type} [${promoted.promoted_item_id}]` : ''}`,
+    }],
+    structuredContent: {
+      entity: 'candidate',
+      id: candidateId,
+      from: 'pending',
+      to,
+      side_effects: ENTITY_REGISTRY.candidate.sideEffects[`pending->${to}`] ?? [],
+      ...(promoted ? { candidate_type: promoted.candidate_type, promoted_item_id: promoted.promoted_item_id } : {}),
+      actor: identity.agent_name,
+      resolved_project: targetScope.resolved_project,
+      active_source: targetScope.active_source,
+    },
+  });
+}
+
 export function handleBclawTransition(payload: McpToolExecutionPayload, ctx: McpWriteEntitiesContext): McpToolExecutionOutcome {
   const { args, cwd, connectionSessionId } = payload;
   try {
@@ -722,6 +834,10 @@ export function handleBclawTransition(payload: McpToolExecutionPayload, ctx: Mcp
     // coordinator's workaround, so operators reach it; it is not the only one.
     const transitionDivergence = refuseEntityProjectDivergence(entity, id, args.project, targetCwd, cwd);
     if (transitionDivergence) return { response: transitionDivergence };
+
+    if (entity === 'candidate' && (to === 'accepted' || to === 'rejected')) {
+      return { response: reviewCandidate(payload, ctx, targetCwd, id, to) };
+    }
 
     const targetScope = scopeMetadataForTarget(args, targetCwd, ctx.scopeInfo);
     const { agent_name, agent_id, auto_repair } = resolveCanonicalAuthor(args, cwd, connectionSessionId);

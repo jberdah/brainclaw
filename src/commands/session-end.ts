@@ -36,7 +36,8 @@ import { createCandidateFromInput } from './reflect.js';
 import { suggestCandidateTypes } from './reflect-runtime-note.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { appendAuditEntry, readAuditLog, type AuditAction, type AuditEntry } from '../core/audit.js';
-import { requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
+import { processProvenance, requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
+import type { Provenance } from '../core/schema.js';
 import { loadSessionSnapshot } from '../commands/session-start.js';
 import { extractFilesFromDiff } from '../commands/handoff.js';
 import { capHandoffDiff } from '../core/handoff-snapshot.js';
@@ -64,6 +65,8 @@ export interface SessionEndOptions {
    * exit 0 and log to ~/.brainclaw/hook.log instead of erroring.
    */
   hook?: boolean;
+  /** Called over MCP: an agent writes the notes, unless the environment names a human. */
+  viaMcp?: boolean;
   cwd?: string;
 }
 
@@ -286,6 +289,11 @@ export async function endSession(options: SessionEndOptions = {}): Promise<Sessi
     ? options.summary
     : `Session ended — ${sessionNotes.length} runtime note(s) created`;
 
+  const provenance = processProvenance(
+    { name: actor.agent, id: actor.agent_id, sessionId, viaMcp: options.viaMcp },
+    options.cwd,
+  );
+
   // Write session_end runtime note
   const noteId = generateRuntimeNoteId();
   saveRuntimeNote({
@@ -299,6 +307,7 @@ export async function endSession(options: SessionEndOptions = {}): Promise<Sessi
     tags: ['session'],
     visibility: 'shared',
     note_type: 'session_end',
+    provenance,
   }, options.cwd);
 
   // Reflect-handoff: materialize an open handoff from git commits since session start
@@ -360,6 +369,7 @@ export async function endSession(options: SessionEndOptions = {}): Promise<Sessi
           linkedPlans,
           filesTouched,
           fullDiff,
+          provenance,
           cwd: options.cwd,
         });
         reflectedHandoff = {
@@ -409,6 +419,7 @@ export async function endSession(options: SessionEndOptions = {}): Promise<Sessi
             projectId: note.project_id,
             sessionId: note.session_id,
             source: 'auto',
+            provenance,
             cwd: options.cwd,
           }, false, false, true);
           if (creation.candidateId) {
@@ -499,6 +510,7 @@ function materializeSessionHandoff(input: {
   linkedPlans: string[];
   filesTouched: string[];
   fullDiff?: string;
+  provenance: Provenance;
   cwd?: string;
 }): MaterializedSessionHandoff {
   const cwd = input.cwd ?? process.cwd();
@@ -514,6 +526,7 @@ function materializeSessionHandoff(input: {
     author: input.author,
     author_id: input.authorId,
     session_id: input.sessionId,
+    provenance: input.provenance,
     status: 'open',
     plan_id: input.planId,
     narrative: input.narrative,

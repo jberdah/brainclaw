@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

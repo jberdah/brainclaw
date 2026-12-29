@@ -775,7 +775,7 @@ brainclaw use-candidate cnd_001 --by copilot --context "Applied in auth refactor
 
 ### `brainclaw accept <id>`
 
-Accept a candidate and promote it to shared memory.
+Accept a candidate and promote it to shared memory. The reviewer needs trust level `trusted` or `curator`.
 
 | Option | Description |
 |---|---|
@@ -784,6 +784,8 @@ Accept a candidate and promote it to shared memory.
 ```bash
 brainclaw accept cnd_001 --by curator-a
 ```
+
+It also promotes a candidate that was archived as accepted without reaching memory, which `bclaw_transition` did up to 1.28.8. `brainclaw doctor` lists them under `unpromoted_candidates`; `brainclaw reject <id> --by <name>` drops one instead.
 
 ### `brainclaw reject <id>`
 
@@ -2194,7 +2196,7 @@ Subcommands:
 - `brainclaw worktree list` — list known worktrees for the current project
 - `brainclaw worktree remove <path>` — remove a linked worktree
 - `brainclaw worktree prune` — prune stale Git worktree administrative files
-- `brainclaw worktree clean` — remove merged worktrees and orphan directories
+- `brainclaw worktree clean` — remove orphan directories and the worktrees whose branch is merged into the branch of the main worktree, except the one it runs from and those with an active claim
 - `brainclaw worktree merge <branch>` — merge a worktree branch with auto-restoration
 
 `create` options:

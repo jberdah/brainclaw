@@ -8,6 +8,7 @@
  * deferred tests backfill). Focused unit assertions on the exported helper — the
  * membership rule brief() applies just before the §9 cap.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { reserveSourceSlots, isTestPath, BRIEF_FILE_CAP } from '../../../src/core/code-map/query.js';

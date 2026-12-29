@@ -22,6 +22,7 @@
  * against each other here too, so the committed witness can't silently disagree
  * with the reviewed spec.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

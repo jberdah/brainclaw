@@ -3,6 +3,7 @@
  * not inherit the MCP session environment. The hook event is its stable
  * session authority, so routing must be tested through the real CLI boundary.
  */
+import '../helpers/isolate.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

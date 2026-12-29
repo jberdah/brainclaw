@@ -5,6 +5,7 @@
  * direct vs opt-in transitives, resolved test imports vs filename suggestions,
  * concrete edge causes, bounded traversal, and an explainable count-only risk.
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

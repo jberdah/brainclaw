@@ -8,6 +8,7 @@
  * nodes>0, zero extraction_error — SKIPPED gracefully when the corpus isn't cloned
  * (CI). The corpus keeps its `.cs` under `Src/`, so the walk recurses.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

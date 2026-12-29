@@ -10,6 +10,7 @@
  * des types projetables est énumérée DEPUIS LA SOURCE (`FEDERATED_KINDS`), pas recopiée :
  * ajouter une famille sans la couvrir fait rougir ce fichier.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

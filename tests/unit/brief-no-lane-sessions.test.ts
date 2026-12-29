@@ -17,6 +17,7 @@
  * test pinned it, which is how it survived: removing the instructions left
  * 411/411 green.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildProtocolSection, generateDispatchBrief } from '../../src/core/dispatcher.js';

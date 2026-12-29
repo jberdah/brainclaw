@@ -21,6 +21,7 @@
  * JSON.stringify pass-through does not name the field, so it correctly does not
  * count — "visible only via --json" was the bug, not a consumer.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';

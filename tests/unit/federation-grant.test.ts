@@ -1,6 +1,7 @@
 /**
  * Golden fixture and rejection proofs for an epoch_grant relay payload.
  */
+import '../helpers/isolate.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';

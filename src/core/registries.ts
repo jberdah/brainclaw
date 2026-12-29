@@ -57,7 +57,7 @@ export function createCapability(opts: {
   authorId?: string;
   model?: string;
 }, cwd?: string): ProjectCapability {
-  const idObj = generateIdWithLabel('cap');
+  const idObj = generateIdWithLabel('cap', cwd);
   const cap: ProjectCapability = {
     id: idObj.id,
     name: opts.name,
@@ -118,7 +118,7 @@ export function createTool(opts: {
   authorId?: string;
   model?: string;
 }, cwd?: string): ProjectTool {
-  const idObj = generateIdWithLabel('tol');
+  const idObj = generateIdWithLabel('tol', cwd);
   const tool: ProjectTool = {
     id: idObj.id,
     name: opts.name,

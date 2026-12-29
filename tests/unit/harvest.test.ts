@@ -91,6 +91,18 @@ describe('harvest/harvestCandidates', () => {
     assert.ok(mainIds.includes('cnd_existing001'));
   });
 
+  it('records a harvested candidate as written by an agent, whatever provenance the worker declared', () => {
+    writeWorktreeCandidate(worktree1, makeCandidate('cnd_claimshuman1', {
+      author_id: 'agt_worker',
+      provenance: { kind: 'user', author: 'somebody' },
+    }));
+
+    harvestCandidates({ worktreePaths: [worktree1], cwd: workspace.dir });
+
+    const [harvested] = listCandidates(undefined, workspace.dir);
+    assert.deepEqual(harvested.provenance, { kind: 'agent', agent_id: 'agt_worker' });
+  });
+
   it('auto-detects worktrees using the shared core worktree base directory', () => {
     const base = worktreesBaseDir(workspace.dir);
     const managedWorktree = path.join(base, 'harvest-autodetect-test');

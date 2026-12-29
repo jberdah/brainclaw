@@ -20,6 +20,7 @@
  * tests encoded the bug. Those fixtures now carry content (their intent was
  * always counting), and the empty case lives here, stated on purpose.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';

@@ -5,6 +5,7 @@
  * for each supported agent type (Codex, Claude CLI, Copilot CLI).
  * Also covers: 4-factor scoring, check-before-spawn guard, generateDispatchBrief.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -996,7 +997,8 @@ describe('dispatch-e2e/multi-instance', { concurrency: false }, () => {
     // codex holds src/shared.ts — dispatch to claude-code on same scope should fail
     saveClaim({
       schema_version: 2, id: 'clm_codex_holds', agent: 'codex',
-      scope: 'src/conflict.ts', description: 'Codex working', created_at: '2026-04-01T00:00:00Z', status: 'active',
+      // Another spelling of the lane's scope: both lead to the same worktree.
+      scope: './src/conflict.ts', description: 'Codex working', created_at: '2026-04-01T00:00:00Z', status: 'active',
     }, testDir);
 
     persistState({

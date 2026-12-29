@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -158,6 +159,20 @@ describe('readSurveySources — empty project', () => {
     assert.equal(res.excerpts.length, 0);
     assert.equal(res.total_byte_count, 0);
     assert.ok(res.reasoning_log.length > 0);
+  });
+});
+
+describe('readSurveySources — manifest path containment', () => {
+  it('skips an entry point outside the project and logs the reason', () => {
+    const root = tmpdir();
+    const cwd = path.join(root, 'project');
+    fs.mkdirSync(cwd);
+    fs.writeFileSync(path.join(root, 'secret.js'), 'secret\n', 'utf8');
+    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ main: '../secret.js' }), 'utf8');
+
+    const res = readSurveySources(cwd);
+    assert.deepEqual(res.excerpts, []);
+    assert.ok(res.reasoning_log.some((l) => l.startsWith('skipped ../secret.js')));
   });
 });
 

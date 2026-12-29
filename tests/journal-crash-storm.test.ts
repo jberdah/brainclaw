@@ -30,6 +30,7 @@
  *   3. gaps ARE allowed (a torn final frame burns its seq intent)
  *   4. recovery append succeeds with seq > pre-recovery max (no collision)
  */
+import './helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

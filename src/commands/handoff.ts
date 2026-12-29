@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
 import { loadState, persistState } from '../core/state.js';
-import { resolveCurrentAgentName } from '../core/agent-registry.js';
+import { resolveCurrentAgentName, writerProvenance } from '../core/agent-registry.js';
 import { loadConfig } from '../core/config.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { scanText } from '../core/security.js';
@@ -52,7 +52,7 @@ export function runHandoff(text: string, options: HandoffOptions): void {
     console.error(`Error: Plan item '${options.plan}' not found.`);
     process.exit(1);
   }
-  const { id, short_label } = generateIdWithLabel('open_handoffs');
+  const { id, short_label } = generateIdWithLabel('open_handoffs', cwd);
 
   let diff;
   if (options.captureDiff) {
@@ -65,6 +65,7 @@ export function runHandoff(text: string, options: HandoffOptions): void {
 
   const contract = buildContract(options, diff);
 
+  const writer = resolveCurrentAgentName(cwd);
   const entry: Handoff = {
     id,
     short_label,
@@ -72,7 +73,8 @@ export function runHandoff(text: string, options: HandoffOptions): void {
     to: options.to,
     text,
     created_at: nowISO(),
-    author: options.author ?? resolveCurrentAgentName(cwd),
+    author: options.author ?? writer,
+    provenance: writerProvenance({ name: writer }, cwd),
     status: 'open',
     project: options.project ?? plan?.project,
     plan_id: options.plan,

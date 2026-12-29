@@ -1,3 +1,4 @@
+import { AGENT_ENV_KEYS, createTestHome, isHostEnvKey } from './isolate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,8 @@ import { registerAgentIdentity, setCurrentAgentIdentity } from '../../src/core/a
 import { defaultConfig, loadConfig, saveConfig } from '../../src/core/config.js';
 import { ensureMemoryDir } from '../../src/core/io.js';
 import type { AgentIdentityDocument, AgentKind, Config } from '../../src/core/schema.js';
+
+export { AGENT_ENV_KEYS };
 
 export interface TestWorkspaceOptions {
   prefix?: string;
@@ -35,24 +38,6 @@ export interface CleanupTestEnvOptions {
 }
 
 /**
- * All environment variable keys that influence agent detection.
- * Tests that check agent resolution must clear these to avoid
- * host-machine leakage (e.g. CLAUDE_CODE_VERSION, ~/.gemini/).
- */
-export const AGENT_ENV_KEYS = [
-  'BRAINCLAW_AGENT', 'BRAINCLAW_AGENT_NAME', 'BRAINCLAW_AGENT_ID',
-  'CLAUDE_CODE_VERSION', 'CLAUDECODE', 'CLAUDE_AGENT_SDK_VERSION',
-  'CLAUDE_CODE_ENTRYPOINT', 'ANTHROPIC_AI_PRODUCT',
-  'CURSOR_TRACE_ID', 'WINDSURF_SESSION_ID', 'CODEX_HOME',
-  'CODEX_THREAD_ID', 'CODEX_CI', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE',
-  'CODEX_AGENT', 'CODEX_SESSION_ID',
-  'GITHUB_COPILOT_TOKEN', 'GITHUB_COPILOT_CHAT',
-  'OPENCODE_SESSION_ID', 'OPENCODE_AGENT',
-  'ANTIGRAVITY_SESSION_ID', 'ANTIGRAVITY_AGENT',
-  'OPENCLAW_SESSION_ID', 'OPENCLAW_AGENT',
-] as const;
-
-/**
  * A copy of process.env that is safe to spread into a spawned CLI-under-test.
  * Agent shells export BRAINCLAW_CWD / BRAINCLAW_AGENT / BRAINCLAW_CLAIM_ID,
  * which anchor the spawned CLI on the developer's REAL store instead of the
@@ -62,21 +47,9 @@ export const AGENT_ENV_KEYS = [
  * that need specific BRAINCLAW_* values set them explicitly after the spread.
  */
 export function sanitizedProcessEnv(): NodeJS.ProcessEnv {
-  // Harness-owned flags that MUST propagate to the CLI-under-test (the test
-  // runner sets them intentionally; they carry no store-location state).
-  const keep = new Set([
-    'BRAINCLAW_TEST_MODE',
-    'BRAINCLAW_SKIP_SETUP_REQUIREMENT',
-    'BRAINCLAW_SKIP_REPO_ANALYSIS',
-    'BRAINCLAW_SKIP_AGENT_BOOTSTRAP',
-    'BRAINCLAW_NO_SPAWN',
-  ]);
   const env: NodeJS.ProcessEnv = {};
-  const agentKeys = new Set<string>(AGENT_ENV_KEYS);
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('BRAINCLAW_') && !keep.has(key)) continue;
-    if (agentKeys.has(key)) continue;
-    env[key] = value;
+    if (!isHostEnvKey(key)) env[key] = value;
   }
   return env;
 }
@@ -113,7 +86,7 @@ export function isolateAgentEnv(): { fakeHome: string; restore: () => void } {
     saved[key] = process.env[key];
     delete process.env[key];
   }
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-fakehome-'));
+  const fakeHome = createTestHome('bclaw-fakehome-');
   saved.HOME = process.env.HOME;
   saved.USERPROFILE = process.env.USERPROFILE;
   saved.HOMEDRIVE = process.env.HOMEDRIVE;
@@ -153,7 +126,7 @@ export function isolateAgentEnv(): { fakeHome: string; restore: () => void } {
 export function createTestWorkspace(options: TestWorkspaceOptions = {}): TestWorkspace {
   // By default, isolate agent env vars to prevent host-machine leakage
   const envIsolation = options.isolateEnv !== false ? isolateAgentEnv() : undefined;
-  const fakeHome = envIsolation?.fakeHome ?? fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-fakehome-'));
+  const fakeHome = envIsolation?.fakeHome ?? createTestHome('bclaw-fakehome-');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), options.prefix ?? 'bclaw-workspace-'));
   ensureMemoryDir(dir);

@@ -16,6 +16,7 @@
  * ne doit pas rougir la CI pour la mauvaise raison. Il vérifie que la doc et le code
  * DISENT LA MÊME CHOSE — le jour où l'un bouge sans l'autre.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

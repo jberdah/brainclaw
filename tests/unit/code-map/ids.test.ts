@@ -1,3 +1,4 @@
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { edgeId, fileId, nodeId, shardPrefix, shardRelPath } from '../../../src/core/code-map/ids.js';

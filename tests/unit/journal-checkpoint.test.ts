@@ -7,6 +7,7 @@
  * lineage-diverged / wrong-store checkpoint is rejected by verification (so the
  * read path falls back). No projection files are consulted anywhere here.
  */
+import '../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
