@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import {
   AwaitingFileApplyApprovalError,
+  add_artifact,
   BOOTSTRAP_PRESET,
   closeLoop,
   getLoop,
@@ -368,6 +369,34 @@ describe('provideInput post-hook — file_overwrite_approval resolution (pln#512
 
     // open_questions drained.
     assert.deepEqual(result.thread.open_questions, []);
+  });
+
+  it('operator approves → the reviewed artifact is written, not a final attached while the loop was paused', async () => {
+    const { fixture, questionId, target } = setupPausedOnApproval();
+    const unseen = '# never shown to the operator\n';
+    fs.writeFileSync(path.join(path.dirname(fixture.refPath), 'late.md'), unseen, 'utf8');
+    add_artifact({
+      id: fixture.loop.id,
+      actor: 'agt_champion',
+      artifact: {
+        phase: 'converge',
+        type: 'project_md_final',
+        body: JSON.stringify({
+          ref: 'late.md',
+          byte_count: Buffer.byteLength(unseen, 'utf8'),
+          sha256: crypto.createHash('sha256').update(unseen, 'utf8').digest('hex'),
+        }),
+      },
+    }, fixture.cwd);
+
+    provideInput(
+      { loop_id: fixture.loop.id, replies_to: questionId, resolved_via: 'choose', chosen_option_id: 'approve', actor: 'agt_test' },
+      fixture.cwd,
+    );
+
+    assert.equal(fs.readFileSync(target, 'utf8'), '# proposed final\n\nNew.\n');
+    const resolved = findEvent(listLoopEvents(fixture.loop.id, fixture.cwd), 'file_apply_resolved');
+    assert.equal(resolved?.artifact_id, fixture.finalArtifactId);
   });
 
   it("operator rejects → file untouched, loop transitions to completed, file_apply_resolved(approved=false)", async () => {

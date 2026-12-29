@@ -221,7 +221,7 @@ describe('writeProjectMdSafe (pln#512 step 1)', () => {
 
     function assertRefused(f: Fixture, ref: string): void {
       pointAt(f, ref);
-      for (const opts of [undefined, { approved: true }]) {
+      for (const opts of [undefined, { approved_artifact_id: f.loop.artifacts[0].artifact_id }]) {
         assert.throws(
           () => writeProjectMdSafe(f.loop, f.cwd, opts),
           (e: unknown) => e instanceof ArtifactResolverError && e.code === 'containment_violation',

@@ -300,7 +300,8 @@ file before or during the attach call, then attaching only
 bootstrap loop writes `project_md_final` to `PROJECT.md`), it refuses a `ref`
 that is absolute or resolves outside that directory, including through a link,
 and a file whose size or digest differs from the attached body. The loop then
-stays open: attach a corrected artifact, the latest one wins.
+stays open: attach a corrected artifact, the latest one wins. Once the operator
+is asked to approve an overwrite, only the artifact under review can be written.
 
 These artifact types use the ref-based shape:
 

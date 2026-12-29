@@ -38,15 +38,16 @@ export interface WriteProjectMdResult {
 /**
  * pln#512 step 2 — caller-side option toggle.
  *
- * `approved=true` means "the operator already said yes to the overwrite via a
- * resolved file_overwrite_approval question; skip the diff path and write
+ * `approved_artifact_id` means "the operator already said yes to the overwrite
+ * via a resolved file_overwrite_approval question; skip the diff path and write
  * atomically". Used by the provideInput post-hook to finalize the file write
- * after the operator approves an existing PROJECT.md overwrite. Default
- * `approved=false` preserves step 1 behavior — the hook still returns a
- * file_diff artifact when target is present_non_empty.
+ * after the operator approves an existing PROJECT.md overwrite. It names the
+ * artifact whose diff was approved: a worker can attach a newer one while the
+ * loop is paused. When absent, the hook still returns a file_diff artifact when
+ * target is present_non_empty.
  */
 export interface WriteProjectMdOptions {
-  approved?: boolean;
+  approved_artifact_id?: string;
 }
 
 /**
@@ -166,7 +167,13 @@ export function writeProjectMdSafe(
   const resolvedCwd = cwd ?? process.cwd();
   const target_path = path.join(resolvedCwd, 'PROJECT.md');
 
-  const finalArtifact = findLatestFinal(loop);
+  const approvedId = opts?.approved_artifact_id;
+  const finalArtifact = approvedId
+    ? loop.artifacts.find((a) => a.artifact_id === approvedId)
+    : findLatestFinal(loop);
+  if (approvedId && !finalArtifact) {
+    throw new Error(`writeProjectMdSafe: approved artifact ${approvedId} is not on loop ${loop.id}`);
+  }
   if (!finalArtifact) {
     return {
       needs_approval: false,
@@ -195,10 +202,10 @@ export function writeProjectMdSafe(
 
   // pln#512 step 2 — approval short-circuit. When the operator has already
   // signed off on the overwrite (via a resolved file_overwrite_approval
-  // question), the caller passes opts.approved=true and we write atomically
+  // question), the caller names the approved artifact and we write atomically
   // without re-generating a diff artifact. Mirrors the absent/empty branch
   // semantics so callers see a unified shape.
-  if (opts?.approved === true) {
+  if (approvedId) {
     writeFileAtomic(target_path, sourceContent);
     return {
       needs_approval: false,
