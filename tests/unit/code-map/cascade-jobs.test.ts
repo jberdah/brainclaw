@@ -11,7 +11,7 @@ import { executeMcpToolCall } from '../../../src/commands/mcp.js';
 
 const cleanup: string[] = [];
 afterEach(() => {
-  while (cleanup.length) fs.rmSync(cleanup.pop()!, { recursive: true, force: true });
+  while (cleanup.length) fs.rmSync(cleanup.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function store(dir: string, name: string, multi = false): void {
@@ -31,7 +31,7 @@ async function waitForTerminal(root: string, jobId: string): Promise<CascadeRefr
 
 async function waitForExit(pid: number | undefined): Promise<void> {
   if (!pid) return;
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + 60_000; // its working directory is the folder to delete
   while (Date.now() < deadline) {
     try { process.kill(pid, 0); } catch { return; }
     await new Promise((resolve) => setTimeout(resolve, 50));

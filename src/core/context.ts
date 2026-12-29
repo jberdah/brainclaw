@@ -24,24 +24,32 @@ import { listCandidates } from './candidates.js';
 import { listClaims, isClaimExpired, assessClaimLiveness, type ClaimLivenessStatus } from './claims.js';
 import { listAssignments } from './assignments.js';
 import { reconcileOrphanedLoopAssignmentsFromList } from './assignment-reconciler.js';
+import { STOP_WORDS } from './contradictions.js';
+import { pathRelation, textMentionsIdentifier } from './path-relation.js';
 import { listRuntimeNotes } from './runtime.js';
 import { isTrapActive, listOperationalTraps } from './traps.js';
 import { buildEstimationReport } from '../commands/estimation-report.js';
 import { detectStaleness, type StalenessWarning } from './staleness.js';
-import type { Claim, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy } from './schema.js';
+import type { Claim, Decision, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy, State } from './schema.js';
 
 export const CONTEXT_SCHEMA_VERSION = '1.2';
 
 export interface ContextOptions {
   target?: string;
   project?: string;
+  /** Name the caller used to reach this project: the calls given in `omitted` repeat it. */
+  viaProject?: string;
+  /** Plan the caller is about to claim. */
+  planId?: string;
   agent?: string;
   host?: string;
   allHosts?: boolean;
   includePending?: boolean;
   profile?: 'dev' | 'dense' | 'openclaw' | 'ops' | 'research' | 'compact' | 'copilot' | 'quick' | 'briefing' | 'claude-desktop';
   maxItems?: number;
+  /** Budget of the whole answer, as measured by `sizeOf` (its JSON by default). */
   maxChars?: number;
+  sizeOf?: (result: ContextResult) => number;
   digest?: boolean;
   bootstrap?: boolean;
   refreshBootstrap?: boolean;
@@ -62,6 +70,11 @@ function verificationStatus(item: { verification?: { outcome: 'pass' | 'fail'; v
 
 export interface ContextItem {
   id: string;
+  short_label?: string;
+  /** Only the start of the text is given: `bclaw_get` returns it all. */
+  text_truncated?: boolean;
+  /** Comes from a store above this one, which `bclaw_get` does not read. */
+  inherited?: boolean;
   section: 'plan' | 'constraint' | 'decision' | 'trap' | 'handoff' | 'candidate' | 'runtime' | 'cross_project';
   text: string;
   tags: string[];
@@ -112,6 +125,20 @@ export interface OpenWorkSummary {
   in_progress_plans: Pick<PlanItem, 'id' | 'text' | 'assignee'>[];
 }
 
+/** An open plan in one line: `bclaw_get(entity="plan", id)` returns the rest. */
+export interface PlanSummaryItem {
+  id: string;
+  short_label: string;
+  status: string;
+}
+
+/** Something a response leaves out, and the call that reads it. */
+export interface ContextOmission {
+  what: string;
+  count: number;
+  via: { tool: string; args: Record<string, unknown> };
+}
+
 export interface SessionMetricsSummary {
   active_claims: number;
   edits_since_last_memory: number;
@@ -160,6 +187,9 @@ export interface ContextResult {
    * crawl the store.
    */
   memory_lifecycle?: MemoryLifecycleMetrics;
+  /** Open plans that are mine or tied to the target. Plans are not ranked in `selected`. */
+  plan_summary?: PlanSummaryItem[];
+  omitted?: ContextOmission[];
   selected: ContextItem[];
 }
 
@@ -212,7 +242,6 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   const profile = options.profile ?? currentAgentIdentity?.context_profile ?? config.profile ?? 'dev';
   const profileMaxItems: Record<string, number> = { dense: 20, compact: 6, copilot: 5, quick: 3, briefing: 5, 'claude-desktop': 8 };
   const maxItems = options.maxItems ?? profileMaxItems[profile] ?? 8;
-  const maxChars = options.maxChars && options.maxChars > 0 ? options.maxChars : undefined;
   // Instructions will be resolved after parent-store merge below (line ~460)
   const rankingLookup = buildReputationRankingLookup(contextCwd);
 
@@ -250,9 +279,10 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     });
   }
 
-  for (const c of state.active_constraints) {
+  for (const c of state.active_constraints.filter((constraint) => isTrapActive(constraint))) {
     items.push({
       id: c.id,
+      short_label: c.short_label,
       section: 'constraint',
       text: c.text,
       tags: c.tags,
@@ -284,6 +314,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const d of state.recent_decisions) {
     items.push({
       id: d.id,
+      short_label: d.short_label,
       section: 'decision',
       text: d.text,
       tags: d.tags,
@@ -315,6 +346,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const t of state.known_traps.filter((trap) => isTrapActive(trap))) {
     items.push({
       id: t.id,
+      short_label: t.short_label,
       section: 'trap',
       text: t.text,
       tags: t.tags,
@@ -343,9 +375,11 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     });
   }
 
-  for (const trap of listOperationalTraps({ hostId: options.host, includeAllHosts: options.allHosts }, contextCwd).filter((entry) => isTrapActive(entry))) {
+  const operationalTraps = listOperationalTraps({ hostId: options.host, includeAllHosts: options.allHosts }, contextCwd).filter((entry) => isTrapActive(entry));
+  for (const trap of operationalTraps) {
     items.push({
       id: trap.id,
+      short_label: trap.short_label,
       section: 'trap',
       text: trap.text,
       tags: trap.tags,
@@ -442,16 +476,19 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   // Merge items from parent stores (multi-store hierarchy)
   // Primary store is storeChain[0]; parents are storeChain[1+]
   const seenIds = new Set(items.map((i) => i.id));
+  const ownCount = items.length;
+  const dated = [...stateRecords(state), ...operationalTraps, ...runtimeNotes, ...pendingCandidates];
   for (const parentStore of storeChain.slice(1)) {
     try {
       const parentState = loadState(parentStore.cwd);
+      dated.push(...stateRecords(parentState));
       const storeLabel = parentStore.role !== 'unknown' ? parentStore.role : `depth:${parentStore.depth}`;
 
-      for (const c of parentState.active_constraints) {
+      for (const c of parentState.active_constraints.filter((constraint) => isTrapActive(constraint))) {
         if (seenIds.has(c.id)) continue;
         seenIds.add(c.id);
         items.push({
-          id: c.id, section: 'constraint', text: c.text, tags: c.tags,
+          id: c.id, short_label: c.short_label, section: 'constraint', text: c.text, tags: c.tags,
           related_paths: c.related_paths, score: 0, reasons: [],
           extra: `${c.status} [from:${storeLabel}]`,
           provenance: { actor: c.author, actor_id: c.author_id, project_id: c.project_id },
@@ -462,7 +499,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         if (seenIds.has(d.id)) continue;
         seenIds.add(d.id);
         items.push({
-          id: d.id, section: 'decision', text: d.text, tags: d.tags,
+          id: d.id, short_label: d.short_label, section: 'decision', text: d.text, tags: d.tags,
           related_paths: d.related_paths, score: 0, reasons: [],
           extra: `[from:${storeLabel}]`,
           provenance: { actor: d.author, actor_id: d.author_id, project_id: d.project_id },
@@ -473,7 +510,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         if (seenIds.has(t.id)) continue;
         seenIds.add(t.id);
         items.push({
-          id: t.id, section: 'trap', text: t.text, tags: t.tags,
+          id: t.id, short_label: t.short_label, section: 'trap', text: t.text, tags: t.tags,
           related_paths: t.related_paths, score: 0, reasons: [],
           extra: `${t.severity} [from:${storeLabel}]`,
           provenance: { actor: t.author, actor_id: t.author_id, project_id: t.project_id },
@@ -506,6 +543,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
       // Non-fatal: skip unreadable parent store
     }
   }
+  for (const item of items.slice(ownCount)) item.inherited = true;
 
   // Merge active claims from all parent stores for open_work visibility
   const parentStoreClaims: ReturnType<typeof listClaims> = [];
@@ -529,13 +567,13 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   }
   const resolvedInstructions = resolveInstructions(allInstructions, { project, agent });
 
-  // Apply profile section filter before scoring
+  // Apply profile section filter before scoring. The plan being claimed is shown whatever the profile.
   if (allowedSections) {
     const allowed = allowedSections;
-    items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section)));
+    items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section) || i.id === options.planId));
   }
 
-  const queryTerms = tokenise(target);
+  const targetNames = namesOfTarget(target);
 
   // Agent-layer scoring: boost items related to the current agent's claims
   const agentName = agent;
@@ -550,15 +588,13 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   );
 
   for (const item of items) {
-    const relevance = computeRelevance(item, queryTerms, profile, target);
+    const relevance = computeRelevance(item, targetNames, profile, target);
     item.score = relevance.score;
     item.reasons = relevance.reasons;
 
     // Layer 1: boost items in my claimed scope (+6)
     if (item.score >= 0 && myClaimScopes.length > 0 && item.related_paths) {
-      const overlaps = item.related_paths.some((p) =>
-        myClaimScopes.some((scope) => p.includes(scope) || scope.includes(p))
-      );
+      const overlaps = item.related_paths.some((p) => myClaimScopes.some((scope) => pathRelation(scope, p)));
       if (overlaps) {
         item.score += 6;
         item.reasons = uniqueReasons([...item.reasons, 'agent-layer: my claimed scope']);
@@ -568,7 +604,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     // Layer 1: boost plans assigned to me (+5)
     if (item.score >= 0 && item.section === 'plan' && item.extra?.includes(`assignee:${agentName}`)) {
       item.score += 5;
-      item.reasons = uniqueReasons([...item.reasons, 'agent-layer: my assigned plan']);
+      item.reasons = uniqueReasons([...item.reasons, MY_PLAN]);
     }
 
     // Layer 2: boost items authored by me (+0.5)
@@ -612,12 +648,17 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     }
   }
 
-  const ranked = items
+  const createdAt = new Map(dated.map((record) => [record.id, record.created_at]));
+  const age = (item: ContextItem): string => createdAt.get(item.id) ?? '';
+  const scored = items
     .filter(item => item.score >= 0)
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .sort((a, b) => Number(isLinkedToTarget(b)) - Number(isLinkedToTarget(a))
+      || b.score - a.score || age(b).localeCompare(age(a)) || a.id.localeCompare(b.id));
+  // A constraint without related paths applies everywhere; any other item must name the target.
+  const selected = scored
+    .filter((item) => item.section !== 'plan'
+      && (!target || isTiedToTarget(item) || (item.section === 'constraint' && !item.related_paths?.length)))
     .slice(0, maxItems);
-
-  const selected = maxChars ? applyCharBudget(ranked, maxChars) : ranked;
   const resumeSummary = buildCurrentAgentResumeSummary(contextCwd);
   const scopedActivity = buildScopedActivity({
     target,
@@ -626,10 +667,9 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     runtimeNotes,
     pendingCandidates,
   });
-  // Density reflects what the store HAS, not what the char budget keeps:
-  // classify pre-budget so a tight budget_tokens on a rich store never
-  // misreads as 'low' and triggers a bootstrap re-scan (pln#542 interaction).
-  const memoryDensity = classifyMemoryDensity(ranked.length);
+  // Density reflects what the store HAS, not what the char budget keeps: a tight
+  // budget on a rich store must never trigger a bootstrap re-scan (pln#542).
+  const memoryDensity = classifyMemoryDensity(Math.min(scored.length, maxItems));
   const bootstrapEnabled = options.bootstrap !== false;
   const testMode = process.env.BRAINCLAW_TEST_MODE === '1';
   let bootstrapAvailable = false;
@@ -726,6 +766,18 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
       };
     }
   }
+  const omitted: ContextOmission[] = [];
+  const via = options.viaProject ? { project: options.viaProject } : {};
+  const work = [{ plan_id: options.planId }, ...myClaims, ...(openWork?.active_assignments ?? [])];
+  const workPlanIds = new Set(work.map(({ plan_id }) => plan_id));
+  const openPlans = scored.filter((item) => item.section === 'plan');
+  const plans = openPlans
+    .filter((item) => !target || workPlanIds.has(item.id) || item.reasons.includes(MY_PLAN) || isTiedToTarget(item))
+    .sort((a, b) => Number(workPlanIds.has(b.id)) - Number(workPlanIds.has(a.id)))
+    .slice(0, MAX_PLANS);
+  if (openPlans.length > plans.length) {
+    omitted.push({ what: 'open plans', count: openPlans.length - plans.length, via: { tool: 'bclaw_context', args: { kind: 'board', ...via } } });
+  }
   const sessionMetrics = buildSessionMetrics({
     cwd: contextCwd,
     sessionId: currentSession?.session_id,
@@ -736,41 +788,48 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     runtimeNotes,
   });
 
-  // Cross-project items (subscriber links — read-only, always injected, bypass scoring)
+  // Items of a linked project come on demand. Its paths are its own: only one that leads
+  // into this project links an item to the target.
   const crossProjectItems: ContextItem[] = [];
-  for (const link of resolveCrossProjectLinks(contextCwd)) {
-    if (!link.available) continue;
+  for (const { available, absolutePath, projectName } of options.viaProject ? [] : resolveCrossProjectLinks(contextCwd)) {
+    if (!available) continue;
+    let count = 0;
+    const serveLinked = (item: Pick<Decision, 'id' | 'text' | 'tags' | 'plan_id' | 'related_paths'>, extra?: string) => {
+      const linked = target && item.related_paths?.some((related) => {
+        const local = path.relative(contextCwd, path.resolve(absolutePath, related));
+        // Nothing but "..": this project or a folder above it.
+        return /^[./\\]*$/.test(local) || pathRelation(local, target);
+      });
+      if (!linked) {
+        count++;
+        return;
+      }
+      crossProjectItems.push({
+        id: item.id, section: 'cross_project', text: item.text,
+        tags: item.tags, score: 0, reasons: [], from_project: projectName,
+        plan_id: item.plan_id, extra,
+      });
+    };
     try {
-      const linkedState = loadCrossProjectState(link.absolutePath);
-      for (const p of linkedState.plan_items.filter((plan) => plan.status !== 'done' && plan.status !== 'dropped')) {
-        crossProjectItems.push({
-          id: p.id, section: 'cross_project', text: `[plan] ${p.text}`,
-          tags: p.tags, score: 0, reasons: [], from_project: link.projectName,
-          extra: `${p.status}, ${p.priority}`,
-        });
+      const linkedState = loadCrossProjectState(absolutePath);
+      for (const { id, text, tags, status, priority, related_paths } of linkedState.plan_items) {
+        if (status !== 'done' && status !== 'dropped') {
+          serveLinked({ id, text: `[plan] ${text}`, tags, related_paths }, `${status}, ${priority}`);
+        }
       }
-      for (const d of linkedState.recent_decisions) {
-        crossProjectItems.push({
-          id: d.id, section: 'cross_project', text: d.text,
-          tags: d.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: d.plan_id,
-        });
-      }
-      for (const c of linkedState.active_constraints) {
-        crossProjectItems.push({
-          id: c.id, section: 'cross_project', text: c.text,
-          tags: c.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: c.plan_id,
-        });
-      }
-      for (const t of linkedState.known_traps.filter((trap) => isTrapActive(trap))) {
-        crossProjectItems.push({
-          id: t.id, section: 'cross_project', text: t.text,
-          tags: t.tags, score: 0, reasons: [], from_project: link.projectName,
-          plan_id: t.plan_id,
-        });
-      }
+      [
+        ...linkedState.recent_decisions,
+        ...linkedState.active_constraints.filter((constraint) => isTrapActive(constraint)),
+        ...linkedState.known_traps.filter((trap) => isTrapActive(trap)),
+      ].forEach((item) => serveLinked(item));
     } catch { /* skip unavailable linked project */ }
+    if (count > 0) {
+      omitted.push({
+        what: `items of the linked project ${projectName} (best first, maxItems for more)`,
+        count,
+        via: { tool: 'bclaw_context', args: { kind: 'memory', project: projectName } },
+      });
+    }
   }
 
   // Staleness detection: non-blocking, capped at 5 warnings to keep context lean.
@@ -882,6 +941,10 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     workflow_hints: buildWorkflowHints(myClaims, openWork, state.plan_items, memoryLifecycleMetrics),
     stale_warnings: staleWarnings,
     memory_lifecycle: memoryLifecycleMetrics.total_items > 0 ? memoryLifecycleMetrics : undefined,
+    plan_summary: plans.length > 0
+      ? plans.map(({ id, text, extra }) => ({ id, short_label: text.slice(0, 120), status: extra ?? 'unknown' }))
+      : undefined,
+    omitted: omitted.length > 0 ? omitted : undefined,
     selected,
   };
 
@@ -889,7 +952,9 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     result.digest = buildContextDigest(result);
   }
 
-  return result;
+  return options.maxChars && options.maxChars > 0
+    ? fitToBudget(result, options.maxChars, options.sizeOf ?? ((served) => JSON.stringify(served).length), { path: target, ...via })
+    : result;
 }
 
 export function renderContextMarkdown(result: ContextResult, explain: boolean = false): string {
@@ -1091,6 +1156,17 @@ export function renderContextMarkdown(result: ContextResult, explain: boolean = 
   }
   lines.push('');
 
+  if (result.plan_summary) {
+    lines.push('Open plans:');
+    lines.push(...result.plan_summary.map((plan) => `- [${plan.id}] <plan> ${plan.short_label} (${plan.status})`));
+    lines.push('');
+  }
+  if (result.omitted) {
+    lines.push('Not shown:');
+    lines.push(...result.omitted.map((omission) => `- ${omissionLine(omission)}`));
+    lines.push('');
+  }
+
   if (result.selected.length === 0) {
     lines.push('- No relevant canonical memory found.');
     if (result.derived_signals && result.derived_signals.length > 0) {
@@ -1121,6 +1197,10 @@ export function renderContextMarkdown(result: ContextResult, explain: boolean = 
   }
 
   return lines.join('\n');
+}
+
+function omissionLine({ what, count, via }: ContextOmission): string {
+  return `${count} ${what}: ${via.tool}(${JSON.stringify(via.args)})`;
 }
 
 export function renderContextPromptTemplate(result: ContextResult, compact: boolean = false): string {
@@ -1382,6 +1462,16 @@ export function renderContextPromptTemplate(result: ContextResult, compact: bool
       }
     }
   }
+  if (result.plan_summary) {
+    lines.push(compact ? 'pl:' : 'plans:');
+    lines.push(...result.plan_summary.map((plan) => compact
+      ? `  - id=${plan.id} st="${plan.status}" tx="${plan.short_label}"`
+      : `  - id=${plan.id} status="${plan.status}" text="${plan.short_label}"`));
+  }
+  if (result.omitted) {
+    lines.push(compact ? 'om:' : 'omitted:');
+    lines.push(...result.omitted.map((omission) => `  - ${omissionLine(omission)}`));
+  }
   lines.push(compact ? 'i:' : 'items:');
   if (result.selected.length === 0) {
     lines.push(compact ? '  - n' : '  - none');
@@ -1507,12 +1597,12 @@ export function renderContextClaudeDesktop(result: ContextResult): string {
   lines.push('');
 
   // Active plans (task queue)
-  const plans = result.selected.filter(i => i.section === 'plan');
+  const plans = result.plan_summary ?? [];
   if (plans.length > 0) {
     lines.push('## Tasks');
-    for (const p of plans.slice(0, 5)) {
-      const status = p.extra?.match(/\b(todo|in_progress|blocked)\b/)?.[0] ?? 'todo';
-      const text = p.text.length > 100 ? p.text.slice(0, 97) + '...' : p.text;
+    for (const p of plans) {
+      const status = p.status.match(/\b(todo|in_progress|blocked)\b/)?.[0] ?? 'todo';
+      const text = p.short_label.length > 100 ? p.short_label.slice(0, 97) + '...' : p.short_label;
       lines.push(`- [${status}] ${text} (${p.id})`);
     }
     lines.push('');
@@ -1818,12 +1908,39 @@ function isExecutionSensitiveTarget(target: string): boolean {
   ].some((token) => terms.includes(token));
 }
 
-function tokenise(input: string): string[] {
-  return input
-    .toLowerCase()
-    .split(/[^a-z0-9_/-]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
+function stateRecords(state: State): Array<{ id: string; created_at: string }> {
+  return [...state.plan_items, ...state.active_constraints, ...state.recent_decisions, ...state.known_traps, ...state.open_handoffs];
+}
+
+interface TargetNames {
+  names: string[];
+  /** How many of them a text must hold: one word shared with a sentence proves nothing. */
+  enough: number;
+  /** A tag may also name a folder of the target. */
+  tags: string[];
+}
+
+/**
+ * Names to look for, as whole words, in an item. A file gives its path without extension
+ * and its name with and without it. A folder gives its path only: its name alone ("core")
+ * is an ordinary word, and pathRelation() scores folders.
+ */
+function namesOfTarget(target: string): TargetNames {
+  const words = target.toLowerCase().replace(/\\/g, '/').split(/[\s,;]+|[.:!?]+(?=\s|$)/).filter(Boolean);
+  const names = words.flatMap((word) => {
+    if (!/[/.]/.test(word)) return word.split(/[^a-z0-9_-]+/);
+    const { dir, base, name, ext } = path.posix.parse(word);
+    return [path.posix.join(dir, name), ...(ext ? [base, name] : [])];
+  });
+  const isSentence = words.length > 1;
+  const kept = [...new Set(names)].filter((name) => name && !(isSentence && (name.length < 3 || STOP_WORDS.has(name))));
+  const folders = words.filter((word) => word.includes('/')).flatMap((word) => word.split('/'));
+  return { names: kept, enough: isSentence ? Math.min(2, kept.length) : 1, tags: [...new Set([...kept, ...folders])] };
+}
+
+function namesInText(text: string, { names, enough }: TargetNames): string[] {
+  const found = names.filter((name) => textMentionsIdentifier(text, name));
+  return found.length >= enough || found.some((name) => /[/.]/.test(name)) ? found : [];
 }
 
 function normalizeContextTarget(target: string | undefined, requestedCwd: string, contextCwd: string): string {
@@ -1852,17 +1969,6 @@ function normalizeContextTarget(target: string | undefined, requestedCwd: string
   return relativeToContext.split(path.sep).join('/');
 }
 
-function matchesPath(pattern: string, target: string): boolean {
-  if (pattern === target) return true;
-  const regexStr = '^' + pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&') // escape regex chars but keep globs intact
-    .replace(/\*\*/g, '__GLOBSTAR__')
-    .replace(/\*/g, '__GLOB__')
-    .replace(/__GLOBSTAR__/g, '.*')
-    .replace(/__GLOB__/g, '[^/]*') + '$';
-  return new RegExp(regexStr).test(target);
-}
-
 function summariseScopedItem(item: { id: string; text: string; created_at: string }): ScopedActivityItemSummary {
   return {
     id: item.id,
@@ -1885,50 +1991,38 @@ function matchesScopeTarget(
   }
 
   if (item.related_paths && item.related_paths.length > 0) {
-    return item.related_paths.some((pattern) => matchesPath(pattern, target));
+    return item.related_paths.some((p) => pathRelation(p, target));
   }
 
-  const terms = scopeTerms(target);
-  if (terms.length === 0) {
-    return false;
-  }
-  const haystack = `${item.text.toLowerCase()} ${(item.tags ?? []).join(' ').toLowerCase()}`;
-  return terms.some((term) => haystack.includes(term));
+  const targetNames = namesOfTarget(target);
+  return namesInText(item.text, targetNames).length > 0
+    || (item.tags ?? []).some((tag) => targetNames.tags.includes(tag.toLowerCase()));
 }
 
-function scopeTerms(target: string): string[] {
-  const direct = tokenise(target);
-  const segments = target
-    .split(/[\\/]/)
-    .flatMap((segment) => tokenise(segment));
-  return [...new Set([...direct, ...segments])];
-}
-
-function computeRelevance(item: ContextItem, terms: string[], profile: string, target: string): {
+function computeRelevance(item: ContextItem, targetNames: TargetNames, profile: string, target: string): {
   score: number;
   reasons: string[];
 } {
   let score = 1;
   const reasons: string[] = ['base memory signal'];
 
-  // Path filtering logic
-  if (item.related_paths && item.related_paths.length > 0 && target) {
-    const isMatch = item.related_paths.some(p => matchesPath(p, target));
-    if (isMatch) {
-      score += 10; // High boost for direct spatial match
-      reasons.push('path match');
-    } else {
-      return { score: -1, reasons: ['filtered out: path mismatch'] };
-    }
+  const relations = target ? (item.related_paths ?? []).map((p) => pathRelation(p, target)) : [];
+  if (relations.includes('same')) {
+    score += 10;
+    reasons.push('path match');
+  } else if (relations.some(Boolean)) {
+    score += 8;
+    reasons.push('path match: folder');
+  }
+
+  // Plans are only ranked among themselves.
+  if (item.section === 'plan' && (item.extra ?? '').startsWith('in_progress')) {
+    score += 3;
+    reasons.push('plan in progress');
   }
 
   // Profile weighting
-  // Plans are always highest priority (actionable items)
-  if (item.section === 'plan') {
-    score += 4;
-    reasons.push('execution boost');
-  }
-  // Open handoffs are second-highest (pending transitions)
+  // Open handoffs come first at equal relevance (pending transitions)
   if (item.section === 'handoff') {
     score += 3;
     reasons.push('open handoff signal');
@@ -1960,10 +2054,6 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
     score += 2;
     reasons.push('profile boost: research');
   }
-  if (profile === 'compact' && item.section === 'plan' && (item.extra ?? '').includes('in_progress')) {
-    score += 3;
-    reasons.push('profile boost: compact');
-  }
   if (profile === 'copilot' && item.section === 'constraint') {
     score += 3;
     reasons.push('profile boost: copilot');
@@ -1988,56 +2078,136 @@ function computeRelevance(item: ContextItem, terms: string[], profile: string, t
     }
   }
 
-  if (terms.length === 0) return { score, reasons };
-
-  const text = item.text.toLowerCase();
-  const tags = item.tags.map((t) => t.toLowerCase());
-  const extra = (item.extra ?? '').toLowerCase();
-
-  for (const term of terms) {
-    if (text.includes(term)) {
-      score += 3;
-      reasons.push(`text match:${term}`);
-    }
-    if (tags.some((tag) => tag.includes(term))) {
-      score += 2;
-      reasons.push(`tag match:${term}`);
-    }
-    if (extra.includes(term)) {
-      score += 1;
-      reasons.push(`metadata match:${term}`);
-    }
+  for (const name of namesInText(item.text, targetNames)) {
+    score += 3;
+    reasons.push(`text match:${name}`);
+  }
+  for (const tag of item.tags.filter((name) => targetNames.tags.includes(name.toLowerCase()))) {
+    score += 2;
+    reasons.push(`tag match:${tag}`);
+  }
+  for (const name of targetNames.names.filter((name) => textMentionsIdentifier(item.extra ?? '', name))) {
+    score += 1;
+    reasons.push(`metadata match:${name}`);
   }
 
   return { score, reasons: uniqueReasons(reasons) };
+}
+
+const MY_PLAN = 'agent-layer: my assigned plan';
+const MAX_PLANS = 5;
+
+/** The item names the target, by a linked path or in its text or tags. */
+export function isTiedToTarget(item: ContextItem): boolean {
+  return item.reasons.some((reason) => /^(path|text|tag) match/.test(reason));
 }
 
 function uniqueReasons(reasons: string[]): string[] {
   return [...new Set(reasons)];
 }
 
-function estimateItemChars(item: ContextItem): number {
-  const tagsLen = item.tags.join(', ').length;
-  const reasonsLen = item.reasons.join(', ').length;
-  const extraLen = item.extra?.length ?? 0;
-  return item.text.length + tagsLen + reasonsLen + extraLen + 32;
+/** One of the paths of the item is, contains or sits inside the target. */
+export function isLinkedToTarget({ reasons }: Pick<ContextItem, 'reasons'>): boolean {
+  return reasons.some((reason) => reason.startsWith('path match'));
 }
 
-function applyCharBudget(items: ContextItem[], maxChars: number): ContextItem[] {
-  let used = 0;
-  const selected: ContextItem[] = [];
+/** What an answer can do without, the first to leave first. */
+const OPTIONAL_SECTIONS = [
+  'memory_lifecycle', 'workflow_hints', 'estimation_calibration', 'stale_warnings', 'derived_signals', 'scoped_activity',
+  'agent_tooling', 'execution_context', 'project_vision', 'resume_summary', 'cross_project_items',
+] as const;
+const SHORT_TEXT = 300;
 
-  for (const item of items) {
-    const itemChars = estimateItemChars(item);
-    if (selected.length > 0 && used + itemChars > maxChars) {
-      break;
-    }
+/** The start of a text, never ending on half an emoji: some clients refuse such JSON. */
+export function cutText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
+}
 
-    selected.push(item);
-    used += itemChars;
+type ServedItem = Pick<ContextItem, 'id' | 'text' | 'text_truncated' | 'inherited'>;
+type BudgetedAnswer = Partial<Omit<ContextResult, 'selected'>> & { selected?: ServedItem[]; scope_memory?: ServedItem[] };
+
+/**
+ * Makes a whole answer fit `maxChars`, as measured by `sizeOf`. What leaves, in order: the
+ * end of long texts, the optional sections, the changed items, the plans and the open work,
+ * then the items. Texts and items leave from the last one up. Instructions, warnings and the
+ * best item always stay. `omitted` says what left and how to read it.
+ */
+export function fitToBudget<T extends object>(
+  answer: T,
+  maxChars: number,
+  sizeOf: (answer: T) => number,
+  scope: { path?: string; project?: string } = {},
+): T {
+  const full = answer as BudgetedAnswer;
+  const list = full.scope_memory ? 'scope_memory' : 'selected';
+  const items = full[list] ?? [];
+  const lastFirst = [...items].reverse();
+  // No call reads the rest of an inherited text.
+  const isLong = ({ text, inherited }: ServedItem): boolean => text.length > SHORT_TEXT && !inherited;
+
+  type Cut = (draft: BudgetedAnswer) => void;
+  const editItem = (target: ServedItem, edited: (item: ServedItem) => ServedItem[]): Cut => (draft) => {
+    draft[list] = draft[list]?.flatMap((item) => (item.id === target.id ? edited(item) : [item]));
+  };
+  const shorten = (target: ServedItem): Cut =>
+    editItem(target, (item) => [{ ...item, text: cutText(item.text, SHORT_TEXT), text_truncated: true }]);
+  const drop = (target: ServedItem): Cut => editItem(target, () => []);
+  const leave = (key: keyof BudgetedAnswer): Cut => (draft) => {
+    Object.assign(draft, { [key]: Array.isArray(draft[key]) ? [] : undefined });
+  };
+  const editChanges = (edited: (changes: NonNullable<ContextDiffResult['changed_items']>) => typeof changes): Cut => (draft) => {
+    draft.context_diff &&= { ...draft.context_diff, changed_items: edited(draft.context_diff.changed_items ?? []) };
+  };
+
+  const changes = full.context_diff?.changed_items ?? [];
+  const cuts: Cut[] = [
+    ...lastFirst.filter(isLong).map(shorten),
+    editChanges((items) => items.map((item) => ({ ...item, text: cutText(item.text, 120) }))),
+    ...OPTIONAL_SECTIONS.map(leave),
+    ...changes.map(() => editChanges((items) => items.slice(0, -1))),
+    ...(['plan_summary', 'open_work'] as const).map(leave),
+    ...lastFirst.slice(0, -1).map(drop),
+  ];
+
+  const build = (count: number): T => {
+    const draft = { ...full };
+    for (const cut of cuts.slice(0, count)) cut(draft);
+    const sections = [...OPTIONAL_SECTIONS, 'plan_summary' as const, 'open_work' as const]
+      .filter((key) => JSON.stringify(full[key]) !== JSON.stringify(draft[key]));
+    const project = scope.project ? { project: scope.project } : {};
+    const again = { tool: 'bclaw_context', args: { kind: 'memory', ...(scope.path ? { path: scope.path } : {}), ...project } };
+    draft.omitted = [
+      ...(full.omitted ?? []),
+      { what: `sections over budget (${sections.join(', ')})`, count: sections.length, via: again },
+      {
+        what: 'items over budget',
+        count: items.length - (draft[list]?.length ?? 0),
+        via: list === 'selected' ? { ...again, args: { ...again.args, maxItems: items.length } } : again,
+      },
+      {
+        what: 'texts cut short (text_truncated)',
+        count: draft[list]?.filter((item) => item.text_truncated).length ?? 0,
+        via: { tool: 'bclaw_get', args: { entity: '<section, or runtime_note for runtime>', id: '<id>', ...project } },
+      },
+      {
+        what: 'changed items over budget',
+        count: changes.length - (draft.context_diff?.changed_items?.length ?? 0),
+        via: { tool: 'bclaw_find', args: { entity: '<section>', ...project } },
+      },
+    ].filter(({ count: left }) => left > 0);
+    if (draft.digest) draft.digest = buildContextDigest(draft as ContextResult);
+    return draft as T;
+  };
+
+  if (sizeOf(answer) <= maxChars) return answer;
+  let fewest = 1;
+  let most = cuts.length;
+  while (fewest < most) {
+    const middle = Math.floor((fewest + most) / 2);
+    if (sizeOf(build(middle)) <= maxChars) most = middle;
+    else fewest = middle + 1;
   }
-
-  return selected;
+  return build(most);
 }
 
 // --- Claim conflict detection ---

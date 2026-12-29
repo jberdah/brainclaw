@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveCrossProjectLinks, resolveProjectCwd } from '../core/cross-project.js';
-import { buildContext } from '../core/context.js';
+import { buildContext, cutText, fitToBudget, isLinkedToTarget, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
 import { ageStaleWarnings, ageWorkflowHints, loadServeRegistry } from '../core/hint-aging.js';
 import { loadHygienePolicy } from '../core/hygiene-policy.js';
 import { sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../core/assignment-sweeper.js';
@@ -1362,7 +1362,7 @@ function compactOpenWork(openWork: unknown): unknown {
       }
       return {
         ...assignment,
-        description: `${description.slice(0, OPEN_WORK_DESCRIPTION_LIMIT)}…`,
+        description: cutText(description, OPEN_WORK_DESCRIPTION_LIMIT),
         description_truncated: true,
         // La suite EXACTE, pas une invitation vague : l'agent doit pouvoir la rejouer
         // telle quelle. C'est la regle de src/core/next-actions.ts — une action qui ne
@@ -1371,6 +1371,47 @@ function compactOpenWork(openWork: unknown): unknown {
         full_text_via: { tool: 'bclaw_get', args: { entity: 'assignment', id: assignment['id'] } },
       };
     }),
+  };
+}
+
+const SCOPE_MEMORY_KINDS: ContextItem['section'][] = ['constraint', 'trap', 'decision'];
+const SCOPE_MEMORY_LIMIT = 6;
+const SCOPE_MEMORY_TEXT_LIMIT = 160;
+
+/**
+ * What memory says about the scope, one line per item, in the order of the ranking: those
+ * linked to it by path come first. An item that does not name the scope is never served to
+ * fill a place. The text of an inherited item is whole, as no call reads that item alone.
+ */
+function scopeMemory(ranked: ContextItem[], target: string, project?: string) {
+  const tied = ranked.filter((item) => isTiedToTarget(item) && SCOPE_MEMORY_KINDS.includes(item.section));
+  const shown = tied.slice(0, SCOPE_MEMORY_LIMIT);
+  const left = tied.slice(SCOPE_MEMORY_LIMIT).filter(isLinkedToTarget);
+  const routed = project ? { project } : {};
+  const more: ContextOmission[] = left.length > 0
+    ? [{
+        what: 'other items linked to this scope',
+        count: left.length,
+        via: { tool: 'bclaw_context', args: { kind: 'memory', path: target, maxItems: ranked.filter(isLinkedToTarget).length, ...routed } },
+      }]
+    : [];
+  return {
+    more,
+    lines: shown.map(({ id, short_label, section, text, inherited }) => {
+      const line = text.replace(/\s+/g, ' ').trim();
+      return {
+        id,
+        label: short_label,
+        kind: section,
+        text: inherited ? line : cutText(line, SCOPE_MEMORY_TEXT_LIMIT),
+        ...(inherited ? { inherited } : {}),
+      };
+    }),
+    readFull: shown.filter((item) => !item.inherited).slice(0, 1).map((first) => ({
+      tool: 'bclaw_get',
+      args: { entity: first.section, id: first.id, ...routed },
+      when: 'to read an item of scope_memory in full (entity = its kind)',
+    })),
   };
 }
 export { handleMcpReadToolCall };
@@ -1750,6 +1791,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       }
       const workReq = parseResult.data;
       const targetCwd = resolveProjectCwd(workReq.project, cwd);
+      const routedProject = targetCwd === cwd ? undefined : workReq.project;
       const useCompact = workReq.compact !== false; // default true
       const warnings: string[] = [];
       // pln#635 structured channel — populated alongside `warnings` and attached
@@ -1803,11 +1845,13 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
         }
         contextResult = buildContext({
           target: workReq.contextTarget ?? workReq.scope,
+          viaProject: routedProject,
+          planId: workReq.planId,
           agent: sessionResult.agent,
           cwd: targetCwd,
           sinceSession,
-          // ~4 chars/token: relevance-ranked fill up to the caller's budget.
-          maxChars: workReq.budget_tokens ? workReq.budget_tokens * 4 : undefined,
+          // The compact answer picks from the whole ranking what names the scope.
+          maxItems: useCompact ? Number.MAX_SAFE_INTEGER : undefined,
         });
       } catch { /* non-fatal — context failure should not block work */ }
 
@@ -1920,16 +1964,11 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       // minimal summary that fits within MCP token limits (~25k chars).
       // The full payload remains available via bclaw_context(kind='memory').
       let resultPayload: unknown = contextResult ?? null;
+      let readFull: NonNullable<FacadeResponse['next_actions']> = [];
       if (useCompact && contextResult) {
-        const planItems = contextResult.selected
-          .filter((item: { section: string }) => item.section === 'plan')
-          .slice(0, 5)
-          .map((item: { id: string; text: string; extra?: string; plan_id?: string }) => ({
-            id: item.id,
-            short_label: item.text.slice(0, 120),
-            status: item.extra ?? 'unknown',
-            plan_id: item.plan_id,
-          }));
+        const memory = scopeMemory(contextResult.selected, contextResult.target, routedProject);
+        readFull = memory.readFull;
+        const omitted = [...memory.more, ...(contextResult.omitted ?? [])];
 
         const stalePool = stalePostAging ?? contextResult.stale_warnings ?? [];
         const staleTop3 = stalePool.slice(0, 3).map(
@@ -1966,8 +2005,10 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           profile: contextResult.profile,
           memory_version: contextResult.memory_version,
           memory_density: contextResult.memory_density,
+          scope_memory: memory.lines,
           context_diff: trimmedDiff ?? null,
-          plan_summary: planItems,
+          plan_summary: contextResult.plan_summary ?? [],
+          ...(omitted.length > 0 ? { omitted } : {}),
           stale_warnings: staleTop3,
           ...(staleAggregate ? { stale_warnings_aggregate: staleAggregate } : {}),
           workflow_hints: hintsPool.slice(0, 3),
@@ -2013,7 +2054,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
 
       // Self-teaching affordances (pln#542): each response carries the
       // recommended follow-up calls with exact shapes.
-      const nextActions: NonNullable<FacadeResponse['next_actions']> = [];
+      const nextActions: NonNullable<FacadeResponse['next_actions']> = [...readFull];
       if (bootstrapVerdict === 'bootstrap' && emptyMemoryRec) {
         if (emptyMemoryRec.route === 'extract') {
           nextActions.push({ tool: 'bclaw_bootstrap', args: {}, when: `project vision is missing and the ${emptyMemoryRec.reason} — extract initial context, then chain ${emptyMemoryRec.chained_mcp_action} if the vision is still missing` });
@@ -2113,11 +2154,20 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       }
       if (warnings.length > 0) summaryParts.push(warnings.map((w) => `⚠ ${w}`).join('\n'));
 
+      const respond = (result: unknown): McpToolResponse => toolResponse({
+        content: [{ type: 'text', text: summaryParts.join('\n') }],
+        structuredContent: { ...facadeResponse, result },
+      });
+      // ~4 chars/token, for the whole response.
+      const served = workReq.budget_tokens && contextResult
+        ? fitToBudget(resultPayload as object, workReq.budget_tokens * 4, (result) => JSON.stringify(respond(result)).length, {
+          path: contextResult.target,
+          project: routedProject,
+        })
+        : resultPayload;
+
       return {
-        response: toolResponse({
-          content: [{ type: 'text', text: summaryParts.join('\n') }],
-          structuredContent: facadeResponse as unknown as Record<string, unknown>,
-        }),
+        response: respond(served),
         nextConnectionSessionId: explicitSessionIdFromEnv() ? undefined : sessionResult.session_id,
       };
     }

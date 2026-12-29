@@ -598,6 +598,8 @@ export function aggregateBrief(
     capped.map((f) => f.path),
     [...memorySymbolNames],
     [...memoryImportNames],
+    target,
+    mergedDefiningPaths,
   );
   const baseEntries = attachMemoryIds(capped, related, mergedDefiningPaths);
   const suggested: AggregatedBriefReadEntry[] = baseEntries.map((s, i) => ({

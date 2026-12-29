@@ -46,3 +46,7 @@ Current version: `1.2`
 - `execution_context` and `agent_tooling` are opportunistic and may be omitted when not useful.
 - `derived_signals` are non-canonical bootstrap hints, not accepted project memory.
 - `agent_tooling` inventories local capabilities and constraints; it does not imply project decisions.
+- `selected` ranks knowledge and signals. With a target, it holds only the items linked to it by path, which come first, those naming it in their text or tags, and the constraints without related paths. Open plans are listed apart in `plan_summary` (at most 5: the plans you work on first, then those naming the target).
+- `omitted` says what was left out: `{ what, count, via }`, where `via` is the call that reads it. For a linked project, that call returns the best items first: add `maxItems` for more.
+- A budget (`budget_tokens`, `maxChars`, `--max-chars`) covers the whole response. The end of long texts leaves first (`text_truncated`), then the optional sections, the plans and open work, and last the items, from the last one up. Instructions, warnings and the best item always stay, so a very small budget can be exceeded.
+- `inherited` marks an item of a store above this one. `bclaw_get` does not read it, so its text is never cut.

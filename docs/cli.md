@@ -1499,7 +1499,7 @@ Generate compact, prompt-ready context for agents.
 | `--profile <name>` | Use a named context profile |
 | `--include-pending` | Include unreviewed candidates |
 | `--max-items <n>` | Maximum number of items to include |
-| `--max-chars <n>` | Maximum total characters |
+| `--max-chars <n>` | Approximate budget for the whole output; the output says what was left out |
 | `--digest` | Output a condensed digest |
 | `--since-session` | Only include items since the last session start |
 | `--no-bootstrap` | Skip bootstrap data |

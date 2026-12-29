@@ -100,7 +100,7 @@ export function registerMemoryContextCommands(program: Command): void {
     .option('--profile <profile>', 'Profile: dev, openclaw, ops, research')
     .option('--include-pending', 'Include pending candidates')
     .option('--max-items <count>', 'Limit number of items', parseInt)
-    .option('--max-chars <count>', 'Approximate output budget for selected item content', parseInt)
+    .option('--max-chars <count>', 'Approximate character budget for the whole output', parseInt)
     .option('--digest', 'Include a short deterministic digest ahead of the detailed context')
     .option('--since-session <id>', 'Include a compact memory diff since the given session started')
     .option('--no-bootstrap', 'Disable brownfield bootstrap fallback when canonical memory is sparse')
