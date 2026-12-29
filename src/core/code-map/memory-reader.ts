@@ -44,7 +44,6 @@ function optionalCount(raw: unknown): number | undefined {
 function isInForce(kind: EntityName, item: Record<string, unknown>): boolean {
   if (kind === 'plan') return item.status !== 'done' && item.status !== 'dropped';
   if (kind === 'decision') return item.outcome !== 'rejected';
-  // Constraints and traps share the same status values and expires_at field.
   return isTrapActive(item as Trap);
 }
 

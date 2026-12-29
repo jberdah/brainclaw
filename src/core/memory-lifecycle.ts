@@ -219,13 +219,15 @@ export function getLifecycleStats(input: LifecycleStatsInput): LifecycleStats {
   const misledMeCount = input.misled_me_count ?? 0;
 
   // Ranking delta combines:
+  // Age (decay, stale) never lowers a constraint: a rule holds until someone changes it.
   //   decay     — gentle aging penalty up to ~-2 at +2 half-lives.
   //   freshness — boost for items confirmed in the last 30d (+2).
   //   reinforce — +1 per saved_me up to +3.
   //   infirmed  — heavy penalty (-5) when infirmed after last confirm.
   //   misled_me — extra penalty (-1 per misled_me up to -3).
   //   stale     — -1 when never confirmed and older than half-life.
-  let rankingDelta = -2 * (1 - decayFactor);
+  const ages = input.entity !== 'constraint';
+  let rankingDelta = ages ? -2 * (1 - decayFactor) : 0;
 
   const recentlyConfirmed = confirmedMs !== undefined && (nowMs - confirmedMs) <= 30 * 86_400_000;
   if (recentlyConfirmed) rankingDelta += 2;
@@ -235,7 +237,7 @@ export function getLifecycleStats(input: LifecycleStatsInput): LifecycleStats {
   if (infirmed) rankingDelta -= 5;
   rankingDelta -= Math.min(misledMeCount, 3);
 
-  if (confirmationCount === 0 && ageDays > halfLife) rankingDelta -= 1;
+  if (ages && confirmationCount === 0 && ageDays > halfLife) rankingDelta -= 1;
 
   // Round to keep score reasons readable (e.g. "lifecycle:-2.5").
   rankingDelta = Math.round(rankingDelta * 10) / 10;

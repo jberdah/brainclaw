@@ -12,11 +12,14 @@ export interface TrapListOptions {
   includeAllHosts?: boolean;
 }
 
-export function isTrapExpired(trap: Trap, nowIso = new Date().toISOString()): boolean {
+/** Constraints share these status values and expires_at. */
+type Expirable = Pick<Trap, 'status' | 'expires_at'>;
+
+export function isTrapExpired(trap: Expirable, nowIso = new Date().toISOString()): boolean {
   return trap.status === 'expired' || (!!trap.expires_at && trap.expires_at < nowIso);
 }
 
-export function isTrapActive(trap: Trap, nowIso = new Date().toISOString()): boolean {
+export function isTrapActive(trap: Expirable, nowIso = new Date().toISOString()): boolean {
   return trap.status === 'active' && !isTrapExpired(trap, nowIso);
 }
 

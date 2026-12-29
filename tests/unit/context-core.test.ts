@@ -546,6 +546,26 @@ describe('core/context', () => {
     assert.equal(result.scoped_activity?.last_decision?.id, 'dec_b_queue');
   });
 
+  it('serves a constraint in force whatever its age, and not one that ended', () => {
+    const constraint = { author: workspace.currentAgent.agent_name, tags: [], created_at: iso(400 * 24 * 60) };
+    saveState({
+      version: 1,
+      write_version: 1,
+      active_constraints: [
+        { ...constraint, id: 'cst_old', text: 'Never edit generated files', status: 'active' },
+        { ...constraint, id: 'cst_resolved', text: 'Freeze during the migration', status: 'resolved' },
+        { ...constraint, id: 'cst_past', text: 'No deploy this week', status: 'active', expires_at: iso(60) },
+      ],
+      recent_decisions: [],
+      known_traps: [],
+      open_handoffs: [],
+      plan_items: [],
+    }, workspace.dir);
+
+    const result = buildContext({ target: 'src/auth/routes.ts', cwd: workspace.dir, bootstrap: false });
+    assert.deepEqual(result.selected.map((item) => item.id), ['cst_old']);
+  });
+
   it('ranks the newest item first when scores are equal', () => {
     saveDecisions([
       { id: 'dec_a_old', text: 'Logs go to stderr', minutesAgo: 90 },

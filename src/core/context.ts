@@ -251,7 +251,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
     });
   }
 
-  for (const c of state.active_constraints) {
+  for (const c of state.active_constraints.filter((constraint) => isTrapActive(constraint))) {
     items.push({
       id: c.id,
       section: 'constraint',
@@ -451,7 +451,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
       dated.push(...stateRecords(parentState));
       const storeLabel = parentStore.role !== 'unknown' ? parentStore.role : `depth:${parentStore.depth}`;
 
-      for (const c of parentState.active_constraints) {
+      for (const c of parentState.active_constraints.filter((constraint) => isTrapActive(constraint))) {
         if (seenIds.has(c.id)) continue;
         seenIds.add(c.id);
         items.push({
@@ -760,7 +760,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
           plan_id: d.plan_id,
         });
       }
-      for (const c of linkedState.active_constraints) {
+      for (const c of linkedState.active_constraints.filter((constraint) => isTrapActive(constraint))) {
         crossProjectItems.push({
           id: c.id, section: 'cross_project', text: c.text,
           tags: c.tags, score: 0, reasons: [], from_project: link.projectName,
