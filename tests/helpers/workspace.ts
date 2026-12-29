@@ -1,4 +1,4 @@
-import { AGENT_ENV_KEYS, isHostEnvKey } from './isolate.js';
+import { AGENT_ENV_KEYS, createTestHome, isHostEnvKey } from './isolate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,7 +86,7 @@ export function isolateAgentEnv(): { fakeHome: string; restore: () => void } {
     saved[key] = process.env[key];
     delete process.env[key];
   }
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-fakehome-'));
+  const fakeHome = createTestHome('bclaw-fakehome-');
   saved.HOME = process.env.HOME;
   saved.USERPROFILE = process.env.USERPROFILE;
   saved.HOMEDRIVE = process.env.HOMEDRIVE;
@@ -126,7 +126,7 @@ export function isolateAgentEnv(): { fakeHome: string; restore: () => void } {
 export function createTestWorkspace(options: TestWorkspaceOptions = {}): TestWorkspace {
   // By default, isolate agent env vars to prevent host-machine leakage
   const envIsolation = options.isolateEnv !== false ? isolateAgentEnv() : undefined;
-  const fakeHome = envIsolation?.fakeHome ?? fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-fakehome-'));
+  const fakeHome = envIsolation?.fakeHome ?? createTestHome('bclaw-fakehome-');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), options.prefix ?? 'bclaw-workspace-'));
   ensureMemoryDir(dir);

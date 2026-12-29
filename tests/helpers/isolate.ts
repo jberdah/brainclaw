@@ -62,17 +62,36 @@ export function isHostEnvKey(key: string): boolean {
     || (AGENT_ENV_KEYS as readonly string[]).includes(key);
 }
 
+/**
+ * A temporary home that already holds the answer of the update check. Without
+ * it, every session start or end calls npm: up to 15 s when npm does not answer,
+ * and on Windows the process left behind then blocks the deletion of the test's
+ * directory.
+ */
+export function createTestHome(prefix: string): string {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const updates = path.join(home, '.brainclaw', 'cache', 'installable-updates');
+  fs.mkdirSync(updates, { recursive: true });
+  fs.writeFileSync(path.join(updates, 'brainclaw.json'), JSON.stringify({
+    version: 1, package_name: 'brainclaw', fetched_at: new Date().toISOString(), dist_tags: { latest: '0.0.0' },
+  }));
+  return home;
+}
+
 function redirectEnvironment(): void {
   for (const key of Object.keys(process.env)) {
     if (isHostEnvKey(key)) delete process.env[key];
   }
   process.env.BRAINCLAW_SKIP_SETUP_REQUIREMENT ??= '1';
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bclaw-test-home-'));
+  const home = createTestHome('bclaw-test-home-');
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   delete process.env.HOMEDRIVE;
   delete process.env.HOMEPATH;
+  // Windows only: where src/ looks for installed agents.
+  if (process.env.APPDATA) process.env.APPDATA = path.join(home, 'AppData', 'Roaming');
+  if (process.env.LOCALAPPDATA) process.env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
   process.on('exit', () => {
     try {
       fs.rmSync(home, { recursive: true, force: true });
