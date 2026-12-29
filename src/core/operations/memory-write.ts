@@ -130,7 +130,7 @@ export interface CreateTrapResult {
 
 export function createTrap(input: CreateTrapInput, cwd: string): CreateTrapResult {
   const visibility = input.visibility ?? 'shared';
-  const { id, short_label } = generateTrapIdWithLabel();
+  const { id, short_label } = generateTrapIdWithLabel(cwd);
 
   const entry: Trap = {
     id,

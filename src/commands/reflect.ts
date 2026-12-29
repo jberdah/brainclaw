@@ -281,7 +281,7 @@ export function createCandidateFromInput(
           item_id: id,
           item_type: type,
           after: candidate,
-        });
+        }, options.cwd);
         if (printSuccess) {
           console.log(`✔ Direct write: [${id}] (${type}) ${text} (trusted agent — bypassed inbox)`);
         }

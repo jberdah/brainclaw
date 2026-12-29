@@ -52,7 +52,7 @@ export function runHandoff(text: string, options: HandoffOptions): void {
     console.error(`Error: Plan item '${options.plan}' not found.`);
     process.exit(1);
   }
-  const { id, short_label } = generateIdWithLabel('open_handoffs');
+  const { id, short_label } = generateIdWithLabel('open_handoffs', cwd);
 
   let diff;
   if (options.captureDiff) {
