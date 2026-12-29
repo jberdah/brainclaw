@@ -573,7 +573,8 @@ describe('bclaw_coordinate — side effects', () => {
     it('recognises a held scope whatever the spelling of its path', async () => {
       await coordinate(workspace, { intent: 'assign', task: 'First', scope: 'src/core', targetAgents: ['codex'], agent: 'claude-code' });
       const held = listClaims(workspace.dir).find((c) => c.status === 'active')!;
-      for (const spelling of ['src/core/', './src/core', 'src\\core', 'src\\core\\']) {
+      const windowsOnly = process.platform === 'win32' ? ['SRC/Core'] : [];
+      for (const spelling of ['src/core/', './src/core', 'src\\core', 'src\\core\\', ...windowsOnly]) {
         const error = await refusedAssign(['github-copilot'], spelling);
         assert.equal(error.details.existing_claim_id, held.id, spelling);
         assert.ok(error.message.includes("'src/core'"), error.message);

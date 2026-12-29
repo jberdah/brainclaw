@@ -1107,9 +1107,13 @@ export interface CoordinatorClaimResult {
 /**
  * What decides where the work of a scope takes place: its branch, hence its
  * worktree. Two spellings of one path ('src/core', './src/core/', 'src\core')
- * share it, so comparing the scopes themselves would let two agents in.
+ * share it, so comparing the scopes themselves would let two agents in. On
+ * Windows, neither the branch nor the worktree folder distinguishes case.
  */
-const scopePlace = (scope: string): string => sanitizeBranchComponent(scope.replace(/[\\/]+$/, ''));
+const scopePlace = (scope: string): string => {
+  const place = sanitizeBranchComponent(scope.replace(/[\\/]+$/, ''));
+  return process.platform === 'win32' ? place.toLowerCase() : place;
+};
 
 /** The active claim that holds the place of this scope, whichever agent has it. */
 export function findScopeHolder(scope: string, cwd?: string, exceptClaimId?: string): Claim | undefined {
