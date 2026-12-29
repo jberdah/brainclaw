@@ -11,6 +11,10 @@ import { saveClaim } from '../../src/core/claims.js';
 import { saveRuntimeNote } from '../../src/core/runtime.js';
 import { loadState, saveState } from '../../src/core/state.js';
 import { appendAuditEntry } from '../../src/core/audit.js';
+import { DEFAULT_CHECKPOINT_INTERVAL } from '../../src/core/events/checkpoint.js';
+import { forceAppendJournalRecords, journalDir } from '../../src/core/events/journal.js';
+import { verifyProjectionsAgainstJournal } from '../../src/core/events/verify.js';
+import { EntityNotFoundError, getEntity } from '../../src/core/entity-operations.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 async function captureLogs(fn: () => void | Promise<void>): Promise<string[]> {
@@ -283,6 +287,63 @@ describe('session commands', { concurrency: false }, () => {
     const result = await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
     assert.equal(result.memory_pressure?.memory_pressure, true);
     assert.equal(result.memory_pressure?.done_plans, 50);
+  });
+
+  it('writes a journal checkpoint at session start only when checkpoint reads are enabled', async () => {
+    const savedFlag = process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+    const checkpoints = () => {
+      const dir = path.join(journalDir(workspace.dir), 'checkpoints');
+      return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.snapshot.json')) : [];
+    };
+    try {
+      forceAppendJournalRecords(Array.from({ length: DEFAULT_CHECKPOINT_INTERVAL }, (_, i) => ({
+        action: 'create' as const, item_type: 'decision' as const, item_id: `dec_${i}`, agent: 'system', payload: { id: `dec_${i}` },
+      })), workspace.dir);
+
+      delete process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+      assert.deepEqual(checkpoints(), []);
+
+      process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ = '1';
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+      assert.equal(checkpoints().length, 1);
+    } finally {
+      if (savedFlag === undefined) delete process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ;
+      else process.env.BRAINCLAW_PRIMARY_CHECKPOINT_READ = savedFlag;
+    }
+  });
+
+  it('parks an old accepted auto-generated handoff at session start, in the state and in the journal', async () => {
+    const savedMode = process.env.BRAINCLAW_JOURNAL_MODE;
+    process.env.BRAINCLAW_JOURNAL_MODE = 'dual';
+    try {
+      const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+      const handoff = (id: string, status: 'open' | 'accepted', narrative?: string) => ({
+        id, status, from: 'claude-code', to: 'reviewer', author: 'claude-code', tags: ['auto-handoff'],
+        text: `Session sess_${id} — auto-generated handoff\nCommits:\nabc123 fix`,
+        created_at: old.toISOString(), snapshot: { diff: 'diff --git a/x b/x' }, narrative,
+      });
+      const state = loadState(workspace.dir);
+      state.open_handoffs.push(
+        handoff('hnd_accepted', 'accepted'), handoff('hnd_open', 'open'), handoff('hnd_told', 'accepted', 'Do not retry X.'),
+      );
+      saveState(state, workspace.dir);
+      const handoffsDir = path.join(workspace.dir, '.brainclaw', 'coordination', 'handoffs');
+      for (const id of ['hnd_accepted', 'hnd_open', 'hnd_told']) fs.utimesSync(path.join(handoffsDir, `${id}.json`), old, old);
+      assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
+
+      await startSession({ cwd: workspace.dir, maintenanceMode: 'full' });
+
+      assert.deepEqual(loadState(workspace.dir).open_handoffs.map((h) => h.id).sort(), ['hnd_open', 'hnd_told']);
+      assert.throws(() => getEntity('handoff', 'hnd_accepted', workspace.dir), EntityNotFoundError);
+      assert.deepEqual(verifyProjectionsAgainstJournal(workspace.dir), []);
+      const parked = JSON.parse(fs.readFileSync(path.join(handoffsDir, 'compacted.jsonl'), 'utf-8'));
+      assert.equal(parked.id, 'hnd_accepted');
+      assert.equal(parked.snapshot.diff, 'diff --git a/x b/x');
+    } finally {
+      if (savedMode === undefined) delete process.env.BRAINCLAW_JOURNAL_MODE;
+      else process.env.BRAINCLAW_JOURNAL_MODE = savedMode;
+    }
   });
 
   it('materializes a reflected handoff and auto-dispatches review when requested', async () => {
