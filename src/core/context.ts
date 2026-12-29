@@ -63,6 +63,7 @@ function verificationStatus(item: { verification?: { outcome: 'pass' | 'fail'; v
 
 export interface ContextItem {
   id: string;
+  short_label?: string;
   section: 'plan' | 'constraint' | 'decision' | 'trap' | 'handoff' | 'candidate' | 'runtime' | 'cross_project';
   text: string;
   tags: string[];
@@ -271,6 +272,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const c of state.active_constraints.filter((constraint) => isTrapActive(constraint))) {
     items.push({
       id: c.id,
+      short_label: c.short_label,
       section: 'constraint',
       text: c.text,
       tags: c.tags,
@@ -302,6 +304,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const d of state.recent_decisions) {
     items.push({
       id: d.id,
+      short_label: d.short_label,
       section: 'decision',
       text: d.text,
       tags: d.tags,
@@ -333,6 +336,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const t of state.known_traps.filter((trap) => isTrapActive(trap))) {
     items.push({
       id: t.id,
+      short_label: t.short_label,
       section: 'trap',
       text: t.text,
       tags: t.tags,
@@ -365,6 +369,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   for (const trap of operationalTraps) {
     items.push({
       id: trap.id,
+      short_label: trap.short_label,
       section: 'trap',
       text: trap.text,
       tags: trap.tags,
@@ -472,7 +477,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         if (seenIds.has(c.id)) continue;
         seenIds.add(c.id);
         items.push({
-          id: c.id, section: 'constraint', text: c.text, tags: c.tags,
+          id: c.id, short_label: c.short_label, section: 'constraint', text: c.text, tags: c.tags,
           related_paths: c.related_paths, score: 0, reasons: [],
           extra: `${c.status} [from:${storeLabel}]`,
           provenance: { actor: c.author, actor_id: c.author_id, project_id: c.project_id },
@@ -483,7 +488,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         if (seenIds.has(d.id)) continue;
         seenIds.add(d.id);
         items.push({
-          id: d.id, section: 'decision', text: d.text, tags: d.tags,
+          id: d.id, short_label: d.short_label, section: 'decision', text: d.text, tags: d.tags,
           related_paths: d.related_paths, score: 0, reasons: [],
           extra: `[from:${storeLabel}]`,
           provenance: { actor: d.author, actor_id: d.author_id, project_id: d.project_id },
@@ -494,7 +499,7 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
         if (seenIds.has(t.id)) continue;
         seenIds.add(t.id);
         items.push({
-          id: t.id, section: 'trap', text: t.text, tags: t.tags,
+          id: t.id, short_label: t.short_label, section: 'trap', text: t.text, tags: t.tags,
           related_paths: t.related_paths, score: 0, reasons: [],
           extra: `${t.severity} [from:${storeLabel}]`,
           provenance: { actor: t.author, actor_id: t.author_id, project_id: t.project_id },
@@ -2061,7 +2066,7 @@ const MY_PLAN = 'agent-layer: my assigned plan';
 const MAX_PLANS = 5;
 
 /** The item names the target, by a linked path or in its text or tags. */
-function isTiedToTarget(item: ContextItem): boolean {
+export function isTiedToTarget(item: ContextItem): boolean {
   return item.reasons.some((reason) => /^(path|text|tag) match/.test(reason));
 }
 

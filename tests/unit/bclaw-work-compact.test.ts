@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
 import type { FacadeResponse } from '../../src/core/facade-schema.js';
+import { mutateState } from '../../src/core/state.js';
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.js';
 
 interface CompactResult {
@@ -14,7 +15,9 @@ interface CompactResult {
     counts: Record<string, number>;
     changed_items?: Array<{ section: string; id: string; text: string }>;
   } | null;
+  scope_memory: Array<{ id: string; label?: string; kind: string; text: string }>;
   plan_summary: Array<{ id: string; short_label: string; status: string; plan_id?: string }>;
+  omitted?: Array<{ what: string; count: number; via: { tool: string; args: Record<string, unknown> } }>;
   stale_warnings: Array<{ id: string; entity: string; text: string; age_days: number }>;
   workflow_hints: string[];
   claim_conflicts: unknown[];
@@ -176,6 +179,60 @@ describe('bclaw_work compact mode', () => {
         }
       }
     }
+  });
+
+  it('serves in one line each what memory says about the scope, and nothing else', async () => {
+    const base = { created_at: new Date().toISOString(), author: 'seed', tags: [] };
+    const scope = 'src/billing/invoice.ts';
+    const longText = `Rounding happens once, in the total.\n${'Detail of the incident. '.repeat(30)}`;
+    mutateState((state) => {
+      state.known_traps.push(
+        { ...base, id: 'trp_linked', short_label: 'trp#7', text: longText, status: 'active', severity: 'high', visibility: 'shared', related_paths: [scope] },
+        { ...base, id: 'trp_resolved', text: 'Old invoice.ts bug', status: 'resolved', severity: 'high', visibility: 'shared' },
+        { ...base, id: 'trp_other', text: 'The mail queue drops messages', status: 'active', severity: 'high', visibility: 'shared' },
+      );
+      state.active_constraints.push(
+        { ...base, id: 'cst_named', short_label: 'cst#2', text: 'invoice.ts never talks to the network', status: 'active', created_at: '2020-01-01T00:00:00.000Z' },
+        { ...base, id: 'cst_other', text: 'Reply in English', status: 'active' },
+      );
+      state.recent_decisions.push(
+        ...Array.from({ length: 5 }, (_, i) => ({ ...base, id: `dec_${i}`, text: `Decision ${i}`, related_paths: ['src/billing/'] })),
+      );
+    }, workspace.dir);
+
+    const response = await callWork(workspace, { intent: 'consult', scope });
+    const result = response.result as CompactResult;
+
+    assert.deepEqual(result.scope_memory.map((item) => item.id).sort(), ['cst_named', 'dec_0', 'dec_1', 'dec_2', 'trp_linked']);
+    assert.equal(result.scope_memory[0].id, 'trp_linked', 'the item linked to the very file comes first');
+    assert.deepEqual(result.scope_memory.find((item) => item.id === 'cst_named'), {
+      id: 'cst_named', label: 'cst#2', kind: 'constraint', text: 'invoice.ts never talks to the network',
+    });
+    assert.match(result.scope_memory[0].text, /^Rounding happens once, in the total\. Detail/);
+    assert.ok(result.scope_memory[0].text.length <= 161 && result.scope_memory[0].text.endsWith('…'));
+
+    // What is cut is counted, and both calls work as they are.
+    const more = result.omitted?.find((entry) => entry.what === 'other items naming this scope');
+    assert.equal(more?.count, 2);
+    const rest = await executeMcpToolCall({ name: more!.via.tool, args: more!.via.args, cwd: workspace.dir });
+    const selected = (rest.response.structuredContent as { selected: Array<{ id: string }> }).selected.map((item) => item.id);
+    assert.ok(selected.includes('dec_3') && selected.includes('dec_4'));
+    const read = response.next_actions?.find((action) => action.tool === 'bclaw_get');
+    const full = await executeMcpToolCall({ name: 'bclaw_get', args: read!.args as Record<string, unknown>, cwd: workspace.dir });
+    assert.ok(JSON.stringify(full.response).includes(JSON.stringify(longText.slice(0, 400)).slice(1, -1)));
+  });
+
+  it('serves no filler when nothing in memory names the scope', async () => {
+    mutateState((state) => {
+      state.known_traps.push({
+        id: 'trp_other', text: 'The mail queue drops messages', status: 'active', severity: 'high', visibility: 'shared',
+        created_at: new Date().toISOString(), author: 'seed', tags: [],
+      });
+    }, workspace.dir);
+
+    const response = await callWork(workspace, { intent: 'consult', scope: 'src/billing/invoice.ts' });
+    assert.deepEqual((response.result as CompactResult).scope_memory, []);
+    assert.ok(!response.next_actions?.some((action) => action.tool === 'bclaw_get'));
   });
 
   it('compact result caps stale_warnings to 3 items', async () => {

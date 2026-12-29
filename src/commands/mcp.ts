@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveCrossProjectLinks, resolveProjectCwd } from '../core/cross-project.js';
-import { buildContext } from '../core/context.js';
+import { buildContext, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
 import { ageStaleWarnings, ageWorkflowHints, loadServeRegistry } from '../core/hint-aging.js';
 import { loadHygienePolicy } from '../core/hygiene-policy.js';
 import { sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../core/assignment-sweeper.js';
@@ -1373,6 +1373,46 @@ function compactOpenWork(openWork: unknown): unknown {
     }),
   };
 }
+
+const SCOPE_MEMORY_KINDS: ContextItem['section'][] = ['constraint', 'trap', 'decision'];
+const SCOPE_MEMORY_PER_KIND = 3;
+const SCOPE_MEMORY_TEXT_LIMIT = 160;
+
+/**
+ * What memory says about the scope, one line per item, closest first. An item that does
+ * not name the scope is never served to fill a place.
+ */
+function scopeMemory(items: ContextItem[], target: string, project?: string) {
+  const tied = items.filter((item) => isTiedToTarget(item) && SCOPE_MEMORY_KINDS.includes(item.section));
+  const shown = SCOPE_MEMORY_KINDS
+    .flatMap((kind) => tied.filter((item) => item.section === kind).slice(0, SCOPE_MEMORY_PER_KIND))
+    .sort((a, b) => b.score - a.score);
+  const routed = project ? { project } : {};
+  const more: ContextOmission[] = tied.length > shown.length
+    ? [{
+        what: 'other items naming this scope',
+        count: tied.length - shown.length,
+        via: { tool: 'bclaw_context', args: { kind: 'memory', path: target, ...routed } },
+      }]
+    : [];
+  return {
+    more,
+    lines: shown.map(({ id, short_label, section, text }) => {
+      const line = text.replace(/\s+/g, ' ').trim();
+      return {
+        id,
+        label: short_label,
+        kind: section,
+        text: line.length > SCOPE_MEMORY_TEXT_LIMIT ? `${line.slice(0, SCOPE_MEMORY_TEXT_LIMIT)}…` : line,
+      };
+    }),
+    readFull: shown.slice(0, 1).map((first) => ({
+      tool: 'bclaw_get',
+      args: { entity: first.section, id: first.id, ...routed },
+      when: 'to read an item of scope_memory in full (entity = its kind)',
+    })),
+  };
+}
 export { handleMcpReadToolCall };
 
 
@@ -1807,6 +1847,8 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           sinceSession,
           // ~4 chars/token: relevance-ranked fill up to the caller's budget.
           maxChars: workReq.budget_tokens ? workReq.budget_tokens * 4 : undefined,
+          // The compact answer picks from the whole ranking what names the scope.
+          maxItems: useCompact ? Number.MAX_SAFE_INTEGER : undefined,
         });
       } catch { /* non-fatal — context failure should not block work */ }
 
@@ -1919,7 +1961,12 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
       // minimal summary that fits within MCP token limits (~25k chars).
       // The full payload remains available via bclaw_context(kind='memory').
       let resultPayload: unknown = contextResult ?? null;
+      let readFull: NonNullable<FacadeResponse['next_actions']> = [];
       if (useCompact && contextResult) {
+        const memory = scopeMemory(contextResult.selected, contextResult.target, workReq.project);
+        readFull = memory.readFull;
+        const omitted = [...memory.more, ...(contextResult.omitted ?? [])];
+
         const stalePool = stalePostAging ?? contextResult.stale_warnings ?? [];
         const staleTop3 = stalePool.slice(0, 3).map(
           (w: { id: string; entity: string; text: string; age_days: number }) => ({
@@ -1955,8 +2002,10 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
           profile: contextResult.profile,
           memory_version: contextResult.memory_version,
           memory_density: contextResult.memory_density,
+          scope_memory: memory.lines,
           context_diff: trimmedDiff ?? null,
           plan_summary: contextResult.plan_summary ?? [],
+          ...(omitted.length > 0 ? { omitted } : {}),
           stale_warnings: staleTop3,
           ...(staleAggregate ? { stale_warnings_aggregate: staleAggregate } : {}),
           workflow_hints: hintsPool.slice(0, 3),
@@ -2002,7 +2051,7 @@ async function _executeMcpToolCallInner(payload: McpToolExecutionPayload): Promi
 
       // Self-teaching affordances (pln#542): each response carries the
       // recommended follow-up calls with exact shapes.
-      const nextActions: NonNullable<FacadeResponse['next_actions']> = [];
+      const nextActions: NonNullable<FacadeResponse['next_actions']> = [...readFull];
       if (bootstrapVerdict === 'bootstrap' && emptyMemoryRec) {
         if (emptyMemoryRec.route === 'extract') {
           nextActions.push({ tool: 'bclaw_bootstrap', args: {}, when: `project vision is missing and the ${emptyMemoryRec.reason} — extract initial context, then chain ${emptyMemoryRec.chained_mcp_action} if the vision is still missing` });
