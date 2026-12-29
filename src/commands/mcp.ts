@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveCrossProjectLinks, resolveProjectCwd } from '../core/cross-project.js';
-import { buildContext, fitToBudget, isLinkedToTarget, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
+import { buildContext, cutText, fitToBudget, isLinkedToTarget, isTiedToTarget, type ContextItem, type ContextOmission } from '../core/context.js';
 import { ageStaleWarnings, ageWorkflowHints, loadServeRegistry } from '../core/hint-aging.js';
 import { loadHygienePolicy } from '../core/hygiene-policy.js';
 import { sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../core/assignment-sweeper.js';
@@ -1362,7 +1362,7 @@ function compactOpenWork(openWork: unknown): unknown {
       }
       return {
         ...assignment,
-        description: `${description.slice(0, OPEN_WORK_DESCRIPTION_LIMIT)}…`,
+        description: cutText(description, OPEN_WORK_DESCRIPTION_LIMIT),
         description_truncated: true,
         // La suite EXACTE, pas une invitation vague : l'agent doit pouvoir la rejouer
         // telle quelle. C'est la regle de src/core/next-actions.ts — une action qui ne
@@ -1403,7 +1403,7 @@ function scopeMemory(ranked: ContextItem[], target: string, project?: string) {
         id,
         label: short_label,
         kind: section,
-        text: line.length > SCOPE_MEMORY_TEXT_LIMIT && !inherited ? `${line.slice(0, SCOPE_MEMORY_TEXT_LIMIT)}…` : line,
+        text: inherited ? line : cutText(line, SCOPE_MEMORY_TEXT_LIMIT),
         ...(inherited ? { inherited } : {}),
       };
     }),

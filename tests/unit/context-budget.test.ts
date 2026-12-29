@@ -5,7 +5,7 @@ import path from 'node:path';
 import { runContext } from '../../src/commands/context.js';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
 import { defaultConfig, saveConfig } from '../../src/core/config.js';
-import type { ContextOmission, ContextResult } from '../../src/core/context.js';
+import { cutText, type ContextOmission, type ContextResult } from '../../src/core/context.js';
 import type { FacadeResponse } from '../../src/core/facade-schema.js';
 import { createInstruction } from '../../src/core/instructions.js';
 import { ensureMemoryDir } from '../../src/core/io.js';
@@ -89,6 +89,26 @@ describe('context budget', () => {
       if (ids.includes('trp_linked')) assert.ok(ids.includes('cst_linked'));
     }
     assert.deepEqual(kept.at(-1), ['cst_linked']);
+  });
+
+  it('gives a call that returns the items it dropped, whatever their number', async () => {
+    const base = { author: 'seed', created_at: new Date().toISOString(), tags: [] };
+    mutateState((state) => {
+      state.recent_decisions.push(...Array.from({ length: 6 }, (_, i) => ({ ...base, id: `dec_more_${i}`, text: `invoice.ts, other case ${i}` })));
+    }, workspace.dir);
+    const free = await readContext({ maxItems: 20 });
+    assert.ok(free.body.selected.length > 8, 'more than the default number of items');
+
+    const { body } = await readContext({ maxItems: 20, maxChars: 10 });
+    const { size, body: again } = await call('bclaw_context', left(body.omitted, 'items over budget')!.via.args);
+    assert.ok(size > 10);
+    assert.deepEqual((again as unknown as ContextResult).selected.map((item) => item.id), free.body.selected.map((item) => item.id));
+  });
+
+  it('never cuts a text in the middle of an emoji', () => {
+    assert.equal(cutText('ab\u{1F534}cd', 3), 'ab…');
+    assert.equal(cutText('ab\u{1F534}cd', 4), 'ab\u{1F534}…');
+    assert.equal(cutText('ab\u{1F534}', 4), 'ab\u{1F534}');
   });
 
   it('says how to read a runtime note that was cut short', async () => {

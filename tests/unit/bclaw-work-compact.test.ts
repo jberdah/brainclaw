@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
+import { registerAgentIdentity } from '../../src/core/agent-registry.js';
 import { defaultConfig, saveConfig } from '../../src/core/config.js';
 import type { FacadeResponse } from '../../src/core/facade-schema.js';
 import { ensureMemoryDir } from '../../src/core/io.js';
@@ -256,6 +257,18 @@ describe('bclaw_work compact mode', () => {
     const result = response.result as CompactResult;
     assert.deepEqual(result.plan_summary.map((item) => item.id), ['pln_target']);
     assert.deepEqual(result.omitted, [{ what: 'open plans', count: 1, via: { tool: 'bclaw_context', args: { kind: 'board' } } }]);
+  });
+
+  it('shows the plan being claimed even to a profile without plans', async () => {
+    registerAgentIdentity({ agentName: 'codex', contextProfile: 'copilot', cwd: workspace.dir });
+    mutateState((state) => {
+      state.plan_items.push({
+        id: 'pln_target', text: 'Plan', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+        author: 'seed', status: 'todo', priority: 'medium', tags: [], depends_on: [],
+      } as PlanItem);
+    }, workspace.dir);
+    const response = await callWork(workspace, { intent: 'execute', scope: 'src/billing/invoice.ts', planId: 'pln_target' });
+    assert.deepEqual((response.result as CompactResult).plan_summary.map((item) => item.id), ['pln_target']);
   });
 
   it('gives the whole text of an item of a parent store, which bclaw_get does not read', async () => {

@@ -567,10 +567,10 @@ export function buildContext(options: ContextOptions = {}): ContextResult {
   }
   const resolvedInstructions = resolveInstructions(allInstructions, { project, agent });
 
-  // Apply profile section filter before scoring
+  // Apply profile section filter before scoring. The plan being claimed is shown whatever the profile.
   if (allowedSections) {
     const allowed = allowedSections;
-    items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section)));
+    items.splice(0, items.length, ...items.filter((i) => allowed.includes(i.section) || i.id === options.planId));
   }
 
   const targetNames = namesOfTarget(target);
@@ -2118,6 +2118,11 @@ const OPTIONAL_SECTIONS = [
 ] as const;
 const SHORT_TEXT = 300;
 
+/** The start of a text, never ending on half an emoji: some clients refuse such JSON. */
+export function cutText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
+}
+
 type ServedItem = Pick<ContextItem, 'id' | 'text' | 'text_truncated' | 'inherited'>;
 type BudgetedAnswer = Partial<Omit<ContextResult, 'selected'>> & { selected?: ServedItem[]; scope_memory?: ServedItem[] };
 
@@ -2145,7 +2150,7 @@ export function fitToBudget<T extends object>(
     draft[list] = draft[list]?.flatMap((item) => (item.id === target.id ? edited(item) : [item]));
   };
   const shorten = (target: ServedItem): Cut =>
-    editItem(target, (item) => [{ ...item, text: `${item.text.slice(0, SHORT_TEXT)}…`, text_truncated: true }]);
+    editItem(target, (item) => [{ ...item, text: cutText(item.text, SHORT_TEXT), text_truncated: true }]);
   const drop = (target: ServedItem): Cut => editItem(target, () => []);
   const leave = (key: keyof BudgetedAnswer): Cut => (draft) => {
     Object.assign(draft, { [key]: Array.isArray(draft[key]) ? [] : undefined });
@@ -2157,7 +2162,7 @@ export function fitToBudget<T extends object>(
   const changes = full.context_diff?.changed_items ?? [];
   const cuts: Cut[] = [
     ...lastFirst.filter(isLong).map(shorten),
-    editChanges((items) => items.map((item) => ({ ...item, text: item.text.slice(0, 120) }))),
+    editChanges((items) => items.map((item) => ({ ...item, text: cutText(item.text, 120) }))),
     ...OPTIONAL_SECTIONS.map(leave),
     ...changes.map(() => editChanges((items) => items.slice(0, -1))),
     ...(['plan_summary', 'open_work'] as const).map(leave),
@@ -2174,7 +2179,11 @@ export function fitToBudget<T extends object>(
     draft.omitted = [
       ...(full.omitted ?? []),
       { what: `sections over budget (${sections.join(', ')})`, count: sections.length, via: again },
-      { what: 'items over budget', count: items.length - (draft[list]?.length ?? 0), via: again },
+      {
+        what: 'items over budget',
+        count: items.length - (draft[list]?.length ?? 0),
+        via: list === 'selected' ? { ...again, args: { ...again.args, maxItems: items.length } } : again,
+      },
       {
         what: 'texts cut short (text_truncated)',
         count: draft[list]?.filter((item) => item.text_truncated).length ?? 0,
