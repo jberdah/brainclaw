@@ -98,7 +98,8 @@ function parseRefBody(artifact: LoopArtifact): RefBasedArtifactBody {
  * artifacts directory, and byte-for-byte the content the artifact declared at
  * attach time. The content ends up in PROJECT.md, which every agent reads, so a
  * payload that changed since it was attached (or since the operator approved its
- * diff) must stop the write, not slip through.
+ * diff) must stop the write, not slip through. The digest covers the very bytes
+ * returned, so swapping or linking the file after the path check gains nothing.
  */
 function readRefPayload(artifactsDir: string, body: RefBasedArtifactBody): string {
   const sourcePath = resolveContainedWorkerPath(artifactsDir, body.ref);

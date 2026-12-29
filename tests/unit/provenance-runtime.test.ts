@@ -239,6 +239,13 @@ describe('provenance names the writer on every write surface', () => {
     }
   });
 
+  it('accept: a human who proposed under an agent name stays the writer', async () => {
+    actAs('alice');
+    const { id } = await mcp('bclaw_create', { entity: 'candidate', data: { type: 'decision', text: 'on behalf of codex', author: 'codex' } });
+    const { promoted_item_id } = acceptCandidate(String(id), 'alice', workspace.dir);
+    assert.deepEqual(provenanceOf('decision', promoted_item_id), { kind: 'user', author: 'alice' });
+  });
+
   it('bclaw_correct_handoff: the correction names its writer, not the original one', async () => {
     const proposed = createEntity('candidate', { type: 'handoff', text: 'from a human', author: 'alice' }, workspace.dir);
     const original = acceptCandidate(proposed.id, 'alice', workspace.dir).promoted_item_id;

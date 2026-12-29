@@ -68,12 +68,14 @@ export function inferSourceFromOrigin(origin?: string): CandidateSource {
  * carried over and are derived from the author instead:
  *   - `legacy` / `auto_reflect` are hidden from default reads, and an item a
  *     reviewer just accepted must not disappear;
- *   - `user` was the default for every writer before the kind was derived, so
- *     on an older candidate it proves nothing.
+ *   - `user` was the default for every writer before the kind was derived, and
+ *     it then repeated the author: only a `user` who is not the author is a
+ *     human the writer's identity vouched for.
  */
 export function promotedProvenance(candidate: Candidate, cwd?: string): Provenance {
   const stored = ProvenanceSchema.safeParse(candidate.provenance).data;
-  if (stored && !['legacy', 'auto_reflect', 'user'].includes(stored.kind)) return stored;
+  const isDefault = stored?.kind === 'user' && (stored.author ?? candidate.author) === candidate.author;
+  if (stored && !isDefault && stored.kind !== 'legacy' && stored.kind !== 'auto_reflect') return stored;
   return writerProvenance({ name: candidate.author, id: candidate.author_id, sessionId: candidate.session_id }, cwd);
 }
 
