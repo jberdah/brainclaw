@@ -35,7 +35,8 @@ export function emptyState(): State {
  * take the lock, then persist: a record whose file was there at load time and is
  * gone now was removed in between (parked, deleted), and writing it back would
  * undo that. A record with no file here is new, or its file was lost: written.
- * Not used with deleteMissing, whose callers load under the lock they persist in.
+ * Not used with deleteMissing, whose callers load under the lock they persist in,
+ * nor for a state served from a journal checkpoint, which reads no record file.
  */
 const loadedFiles = new WeakMap<State, Set<string>>();
 

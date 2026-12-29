@@ -662,7 +662,7 @@ function isServedAutoHandoff(handoff: Partial<Handoff>): boolean {
   // the automatic review looks for it once the plan is done.
   if (plan_id) return false;
   // A requested review still needs the handoff: its verdict is recorded by id.
-  if (status === 'accepted' && review?.requested_at && !review.reviewed_at) return false;
+  if (review?.requested_at && !review.reviewed_at) return false;
   return true;
 }
 
