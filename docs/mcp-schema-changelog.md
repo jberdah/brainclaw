@@ -8,6 +8,23 @@ guarantees this changelog follows.
 
 ---
 
+## [Unreleased]
+
+**Fixed — accepting a candidate promotes it**
+
+- `bclaw_transition(entity="candidate", to="accepted")` now promotes the
+  proposal and returns `candidate_type` and `promoted_item_id`. It only archived
+  the proposal before, so nothing reached memory.
+- `to="rejected"` keeps the reviewer and the `reason`.
+- Both now require trust level `trusted`, as `bclaw_accept` / `bclaw_reject`
+  did: a contributor gets a `trust_error`, and nothing changes. With `project`,
+  the trust level is read in the target project.
+- The reviewer is the identity the server recognizes for the connection. Naming
+  a trusted one, in the call or when starting a session, gets an
+  `identity_error`.
+
+No input schema changed.
+
 ## [1.28.5] — 2026-08-28
 
 - MCP public surface fingerprint: `sha256:f410416669e7fc9a`

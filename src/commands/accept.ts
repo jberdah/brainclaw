@@ -1,7 +1,7 @@
 import { memoryExists } from '../core/io.js';
 import { mutate } from '../core/mutation-pipeline.js';
 import { rebuildProjectMd } from '../core/markdown.js';
-import { loadCandidate, archiveCandidate, promotedProvenance, resolveIdOrAlias } from '../core/candidates.js';
+import { loadUndecidedCandidate, archiveCandidate, findPromotedItem, promotedProvenance } from '../core/candidates.js';
 import { loadState, persistState } from '../core/state.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { generateTrapIdWithLabel } from '../core/traps.js';
@@ -28,16 +28,9 @@ export function runAccept(id: string, by?: string, cwd?: string): void {
   }
 }
 
-export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: string): AcceptResult {
+export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: string, reason?: string): AcceptResult {
   if (!memoryExists(cwd)) {
     throw new Error('.brainclaw/ not found. Run `brainclaw init` first.');
-  }
-
-  const resolvedId = resolveIdOrAlias(id, cwd);
-  const candidate = loadCandidate(resolvedId, cwd);
-
-  if (candidate.status !== 'pending') {
-    throw new Error(`Candidate '${id}' is already ${candidate.status}.`);
   }
 
   const actorIdentity = requireRegisteredAgentIdentity({
@@ -50,13 +43,14 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
   requireMinimumTrustLevel(actorIdentity, 'trusted');
   const actor = actorIdentity.agent_name;
 
-  let promotedItemId = '';
-  const provenance = promotedProvenance(candidate, cwd);
-
-  mutate({ cwd }, () => {
+  return mutate({ cwd }, () => {
+    // Read under the lock, so that two concurrent calls cannot both promote it.
+    const candidate = loadUndecidedCandidate(id, cwd);
+    const provenance = promotedProvenance(candidate, cwd);
     const state = loadState(cwd);
+    let promotedItemId = findPromotedItem(candidate, state)?.id ?? '';
 
-    switch (candidate.type) {
+    if (!promotedItemId) switch (candidate.type) {
       case 'constraint': {
         const { id: entryId, short_label } = generateIdWithLabel('active_constraints', cwd);
         const entry: Constraint = {
@@ -152,25 +146,28 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
     candidate.status = 'accepted';
     candidate.resolved_at = nowISO();
     candidate.resolved_by = actor;
+    if (reason) {
+      candidate.resolution_reason = reason;
+    }
     archiveCandidate(candidate, 'accepted', cwd);
 
     appendAuditEntry({
       actor,
       actor_id: actorIdentity.agent_id,
       action: 'accept',
-      item_id: resolvedId,
+      item_id: candidate.id,
       item_type: candidate.type,
       after: { type: candidate.type, text: candidate.text },
-      reason: 'trusted-agent',
+      reason: reason || 'trusted-agent',
     }, cwd);
 
     rebuildProjectMd(loadState(cwd), cwd);
-  });
 
-  return {
-    candidate_id: resolvedId,
-    candidate_type: candidate.type,
-    promoted_item_id: promotedItemId,
-    actor,
-  };
+    return {
+      candidate_id: candidate.id,
+      candidate_type: candidate.type,
+      promoted_item_id: promotedItemId,
+      actor,
+    };
+  });
 }

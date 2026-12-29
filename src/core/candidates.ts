@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CandidateSchema, ProvenanceSchema, type Candidate, type CandidateSource, type Provenance } from './schema.js';
+import { CandidateSchema, ProvenanceSchema, type Candidate, type CandidateSource, type Provenance, type State } from './schema.js';
 import { writerProvenance } from './agent-registry.js';
 import { resolveEntityDir } from './io.js';
 import { mutate } from './mutation-pipeline.js';
@@ -79,6 +79,21 @@ export function promotedProvenance(candidate: Candidate, cwd?: string): Provenan
   return writerProvenance({ name: candidate.author, id: candidate.author_id, sessionId: candidate.session_id }, cwd);
 }
 
+/**
+ * The item already in memory for this candidate: an accept that failed between
+ * promoting and archiving leaves both. Promotion copies these fields unchanged.
+ */
+export function findPromotedItem(candidate: Candidate, state: State): { id: string } | undefined {
+  const items: Array<{ id: string; text: string; created_at: string; author: string }> = {
+    constraint: state.active_constraints,
+    decision: state.recent_decisions,
+    trap: state.known_traps,
+    handoff: state.open_handoffs,
+  }[candidate.type];
+  return items.find((item) =>
+    item.text === candidate.text && item.created_at === candidate.created_at && item.author === candidate.author);
+}
+
 function inboxDir(cwd?: string, mode: 'read' | 'write' = 'read'): string {
   return resolveEntityDir('inbox', cwd ?? process.cwd(), mode);
 }
@@ -130,6 +145,27 @@ export function saveCandidate(candidate: Candidate, cwd?: string): void {
 
 export function loadCandidate(id: string, cwd?: string): Candidate {
   return candidateStore('pending', cwd).load(id);
+}
+
+/**
+ * Load a proposal nobody has decided on yet, by id or short label: pending in
+ * the inbox, or left `pending` in inbox/accepted by the versions whose
+ * bclaw_transition archived an accepted proposal without promoting it.
+ */
+export function loadUndecidedCandidate(input: string, cwd?: string): Candidate {
+  const matches = (candidate: Candidate): boolean => candidate.id === input || candidate.short_label === input;
+  if (!listCandidates(undefined, cwd).some(matches)) {
+    const accepted = listArchivedCandidates('accepted', cwd).find(matches);
+    if (accepted?.status === 'pending') return accepted;
+    if (accepted || listArchivedCandidates('rejected', cwd).some(matches)) {
+      throw new Error(`Candidate '${input}' is already ${accepted ? 'accepted' : 'rejected'}.`);
+    }
+  }
+  const candidate = loadCandidate(resolveIdOrAlias(input, cwd), cwd);
+  if (candidate.status !== 'pending') {
+    throw new Error(`Candidate '${input}' is already ${candidate.status}.`);
+  }
+  return candidate;
 }
 
 export function updateCandidate(candidate: Candidate, cwd?: string): void {
@@ -292,7 +328,7 @@ export function generateCandidateIdWithLabel(cwd?: string): { id: string; short_
 
 /**
  * Resolve a candidate alias (`cnd#47`) or hash ID to the canonical hash ID.
- * Searches pending inbox only — use `resolveArchivedIdOrAlias` for historical items.
+ * Searches the pending inbox only.
  */
 export function resolveIdOrAlias(input: string, cwd?: string): string {
   if (!/^[a-z]+#\d+$/.test(input)) return input;

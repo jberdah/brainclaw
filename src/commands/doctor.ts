@@ -1788,6 +1788,30 @@ export function runDoctor(options: DoctorOptions = {}): void {
     console.log(`Reflective memory: ${pending.length} pending, ${accepted.length} accepted, ${rejected.length} rejected`);
   }
 
+  // Until 1.28.8, bclaw_transition archived an accepted proposal without promoting it.
+  const unpromoted = accepted.filter((c) => c.status === 'pending');
+  if (unpromoted.length > 0) {
+    const message = `${unpromoted.length} accepted candidate(s) never reached memory: ${unpromoted.map((c) => `${c.id} (${c.type})`).join(', ')}. For each, run \`brainclaw accept <id> --by <reviewer>\` to promote it or \`brainclaw reject <id> --by <reviewer>\` to drop it.`;
+    checks.push({
+      name: 'unpromoted_candidates',
+      status: 'warn',
+      message,
+      details: unpromoted.map((c) => ({
+        id: c.id,
+        type: c.type,
+        created_at: c.created_at,
+        text: truncateDoctorSnippet(c.text),
+        suggested_action: `brainclaw accept ${c.id} --by <reviewer>`,
+      })),
+    });
+    if (!options.json) {
+      console.warn(`⚠ ${message}`);
+    }
+    hasIssues = true;
+  } else {
+    checks.push({ name: 'unpromoted_candidates', status: 'ok', message: 'Every accepted candidate was promoted to memory' });
+  }
+
   // Governance checks
   const approvalPolicy = config.governance?.approval_policy ?? 'review';
   const curators = config.governance?.curators ?? [];

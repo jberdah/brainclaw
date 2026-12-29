@@ -281,9 +281,32 @@ results.
 Notes:
 - `candidate` has an active bucket of `pending` only; accepted / rejected
   candidates are archived on transition and don't appear in `bclaw_find`.
+  See [Reviewing a candidate](#reviewing-a-candidate).
 - Combining filters intersects them (AND, not OR).
 - Filters that don't apply to a given entity (e.g. `plan_id` on `plan`)
   are currently no-ops — they don't error, but they don't match either.
+
+#### Reviewing a candidate
+
+`bclaw_transition(entity="candidate", ...)` runs the same code as
+`brainclaw accept` / `brainclaw reject`:
+
+- `to="accepted"` promotes the proposal to a decision, constraint, trap or
+  handoff, then archives it. The response carries `candidate_type` and
+  `promoted_item_id`.
+- `to="rejected"` archives it with the reviewer and the `reason`.
+- Both require trust level `trusted` or `curator`. A refused call changes
+  nothing; its error names the reviewers and the command they can run.
+- The server must recognize the caller by itself (`BRAINCLAW_AGENT_NAME` in its
+  environment, a detected agent, or the only registered identity). A name given
+  in the call or to a session is not enough.
+- With `project`, the caller is identified in its own project, then needs that
+  trust level under the same name in the project whose memory changes.
+- A candidate that is already accepted or rejected is reported as such.
+
+Up to 1.28.8, `to="accepted"` archived the proposal without promoting it.
+`brainclaw doctor` lists the proposals left in that state; `brainclaw accept
+<id> --by <reviewer>` promotes them.
 
 #### Cross-project access (pln#359)
 
@@ -390,7 +413,7 @@ bclaw_get({ entity: 'handoff', id: 'hnd#42' })
 // `author` and the `agent` argument never make a record kind:user)
 bclaw_create({ entity: 'decision', data: { text: 'switch to postgres', author: 'jberdah' } })
 
-// Transition a candidate (validated against transition matrix)
+// Accept a candidate: promotes it to memory and returns promoted_item_id
 bclaw_transition({ entity: 'candidate', id: 'cnd_abc', to: 'accepted' })
 
 // Get memory delta since a previous session

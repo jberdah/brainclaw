@@ -1,5 +1,7 @@
 import { memoryExists } from '../core/io.js';
-import { loadCandidate, archiveCandidate, resolveIdOrAlias } from '../core/candidates.js';
+import { mutate } from '../core/mutation-pipeline.js';
+import { loadUndecidedCandidate, archiveCandidate, deleteArchivedCandidate, findPromotedItem } from '../core/candidates.js';
+import { loadState } from '../core/state.js';
 import { nowISO } from '../core/ids.js';
 import { appendAuditEntry } from '../core/audit.js';
 import { requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
@@ -25,13 +27,6 @@ export function rejectCandidate(id: string, reason?: string, by?: string, cwd?: 
     throw new Error('.brainclaw/ not found. Run `brainclaw init` first.');
   }
 
-  const resolvedId = resolveIdOrAlias(id, cwd);
-  const candidate = loadCandidate(resolvedId, cwd);
-
-  if (candidate.status !== 'pending') {
-    throw new Error(`Candidate '${resolvedId}' is already ${candidate.status}.`);
-  }
-
   const actorIdentity = requireRegisteredAgentIdentity({
     agentName: by,
     agentId: byId,
@@ -41,21 +36,34 @@ export function rejectCandidate(id: string, reason?: string, by?: string, cwd?: 
   });
   requireMinimumTrustLevel(actorIdentity, 'trusted');
   const actor = actorIdentity.agent_name;
-  candidate.status = 'rejected';
-  candidate.resolved_at = nowISO();
-  candidate.resolved_by = actor;
-  if (reason) {
-    candidate.resolution_reason = reason;
-  }
 
-  archiveCandidate(candidate, 'rejected', cwd);
-  appendAuditEntry({
-    actor,
-    actor_id: actorIdentity.agent_id,
-    action: 'reject',
-    item_id: resolvedId,
-    item_type: candidate.type,
-    reason,
-  }, cwd);
-  return { candidate_id: resolvedId, actor };
+  return mutate({ cwd }, () => {
+    const candidate = loadUndecidedCandidate(id, cwd);
+    const promoted = findPromotedItem(candidate, loadState(cwd));
+    if (promoted) {
+      throw new Error(
+        `Candidate '${id}' is already in memory as ${candidate.type} [${promoted.id}]: an accept was interrupted. `
+        + `Run \`brainclaw accept ${id} --by <reviewer>\` to finish it.`,
+      );
+    }
+    candidate.status = 'rejected';
+    candidate.resolved_at = nowISO();
+    candidate.resolved_by = actor;
+    if (reason) {
+      candidate.resolution_reason = reason;
+    }
+
+    archiveCandidate(candidate, 'rejected', cwd);
+    // Exists only when the proposal had been archived as accepted without being promoted.
+    deleteArchivedCandidate(candidate.id, 'accepted', cwd);
+    appendAuditEntry({
+      actor,
+      actor_id: actorIdentity.agent_id,
+      action: 'reject',
+      item_id: candidate.id,
+      item_type: candidate.type,
+      reason,
+    }, cwd);
+    return { candidate_id: candidate.id, actor };
+  });
 }
