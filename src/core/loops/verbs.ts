@@ -1625,10 +1625,10 @@ export function provideInput(input: ProvideInputInput, cwd?: string): ProvideInp
   ) {
     const approved = chosenOptionId === 'approve';
     if (approved) {
-      // Idempotent on the source artifact: writeProjectMdSafe re-reads
-      // project_md_final and atomic-writes the target. Failure here propagates
-      // — we don't want to mark the loop completed if the write failed.
-      writeProjectMdSafe(current, cwd, { approved: true });
+      // Idempotent on the source artifact: writeProjectMdSafe re-reads the
+      // reviewed project_md_final and atomic-writes the target. Failure here
+      // propagates — we don't want to mark the loop completed if the write failed.
+      writeProjectMdSafe(current, cwd, { approved_artifact_id: current.pending_file_apply.artifact_id });
     }
     fileApplyResolution = {
       approved,

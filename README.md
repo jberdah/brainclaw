@@ -479,7 +479,10 @@ npm test                   # unit + smoke (fast path)
 npm run test:e2e           # end-to-end suite
 npm run test:all           # full suite
 npm run test:coverage      # with coverage report
+node --test dist-test/tests/unit/<name>.test.js   # one file, after `npm run build:test`
 ```
+
+Tests cannot reach your own stores: `tests/helpers/isolate.ts` gives every test process a temporary home and hides any `.brainclaw` outside the temporary directory. Each test file imports it (or `tests/helpers/workspace.ts`) first.
 
 ---
 

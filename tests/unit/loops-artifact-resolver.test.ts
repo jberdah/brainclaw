@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -127,6 +128,12 @@ describe('artifact-resolver §7', () => {
       fs.mkdirSync(legacyDir, { recursive: true });
       fs.writeFileSync(path.join(legacyDir, 'old.txt'), 'legacy-body');
       assert.equal(readCanonicalArtifact('lop_r', 'art_1', 'txt', { legacyRef: 'old.txt', cwd }).toString(), 'legacy-body');
+    });
+    it('refuses a legacy ref that escapes the artifacts directory', () => {
+      fs.mkdirSync(path.join(memoryDir(cwd), 'loops', 'threads', 'lop_r', 'artifacts'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, 'secret.txt'), 'secret');
+      assert.throws(() => readCanonicalArtifact('lop_r', 'art_1', 'txt', { legacyRef: '../../../../../secret.txt', cwd }),
+        (e: unknown) => e instanceof ArtifactResolverError && e.code === 'containment_violation');
     });
     it('rejects a canonical/legacy hash mismatch (migration safety)', () => {
       const p = canonicalArtifactPath('lop_r', 'art_1', 'txt', cwd);

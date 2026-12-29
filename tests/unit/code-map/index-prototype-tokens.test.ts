@@ -9,6 +9,7 @@
  * symbol, so the bug stayed hidden. Both the write side (indexes.ts, null-proto
  * maps) and the read side (store.ts, re-homed entries) are now prototype-safe.
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

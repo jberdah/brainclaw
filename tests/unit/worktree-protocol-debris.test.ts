@@ -12,6 +12,7 @@
  *
  * @module
  */
+import '../helpers/isolate.js';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyMode, decisionExitCode, type SecurityDecision } from '../../src/core/security-scoring.js';

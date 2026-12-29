@@ -5,6 +5,7 @@
  * introduces a destructive path. Complementary functional coverage of the
  * repair flow lives in repair-flow.test.ts (stp_6d5c80f1).
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

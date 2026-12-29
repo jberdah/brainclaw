@@ -5,6 +5,7 @@
  * seam, so the real spawn → ack → completed/failed round-trip is exercised
  * without needing claude/codex installed.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

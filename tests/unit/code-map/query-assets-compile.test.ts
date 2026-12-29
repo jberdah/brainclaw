@@ -18,6 +18,7 @@
  *    P1a wiring-sprint task. This test pins that contract so a regression (e.g. a
  *    future edit that assumes `tags.scm` is JS-safe) fails loudly here.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

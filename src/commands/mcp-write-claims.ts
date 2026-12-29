@@ -488,6 +488,7 @@ export async function handleBclawSessionStart(payload: McpToolExecutionPayload, 
     agentId: resolved.identity?.agent_id ?? (typeof args.agentId === 'string' ? args.agentId : undefined),
     context: args.context as string | undefined,
     maintenanceMode: args.maintenanceMode === 'fast' ? 'fast' : 'full',
+    viaMcp: true,
     cwd,
   });
 
@@ -644,6 +645,7 @@ export async function handleBclawSessionEnd(payload: McpToolExecutionPayload, ct
     dispatchReview: args.dispatchReview as boolean | undefined,
     reviewer: args.reviewer as string | undefined,
     reflect: args.reflect as boolean | undefined,
+    viaMcp: true,
     cwd,
   });
   const preSessionEndItems = getTriggeredItems('trigger:pre-session-end', cwd);

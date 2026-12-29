@@ -6,6 +6,7 @@
  * `openLoop` + `requestInput`. No MCP facade, no child-process — direct verb
  * calls keep the suite fast and let us assert exit codes / stdout cleanly.
  */
+import '../helpers/isolate.js';
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

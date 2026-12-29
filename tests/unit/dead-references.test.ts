@@ -3,6 +3,7 @@
  * related_paths point at files deleted by a refactor must surface in
  * stale_warnings instead of staying "confident and wrong".
  */
+import '../helpers/isolate.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

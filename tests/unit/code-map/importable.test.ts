@@ -6,6 +6,7 @@
  * unambiguous lookup, and the Python top-level-via-span-containment override
  * (method/nested NOT importable, missing-span skip, same-name ambiguity).
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildImportableIndex, lookupImportable } from '../../../src/core/code-map/importable.js';

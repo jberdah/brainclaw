@@ -1,6 +1,7 @@
 /**
  * Tests for brief mode system: resolveBriefMode + generateBrief with briefMode param.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

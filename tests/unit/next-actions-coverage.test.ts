@@ -9,6 +9,7 @@
  * catalog schema with a STRICT validator (trp_720f88c6: Claude Code's permissive
  * validation lets non-conformant shapes ship; Copilot/Cursor reject them).
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

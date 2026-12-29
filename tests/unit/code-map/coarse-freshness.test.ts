@@ -1,4 +1,5 @@
 /** pln#601 — one explicit, agent-facing freshness field. */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { coarseFreshness, withFreshness, applyGitHeadDrift } from '../../../src/core/code-map/freshness.js';

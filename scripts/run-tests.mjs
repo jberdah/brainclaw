@@ -1,12 +1,14 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distTestsDir = path.join(rootDir, 'dist-test', 'tests');
 const unitTestsDir = path.join(distTestsDir, 'unit');
+// Redirects the home directory, drops the variables of the calling shell and
+// hides real stores. Preloaded, so a file that forgot to import it is covered.
+const isolationUrl = pathToFileURL(path.join(distTestsDir, 'helpers', 'isolate.js')).href;
 
 function toPlatformPath(value) {
   if (process.platform !== 'win32') {
@@ -110,34 +112,6 @@ function formatDuration(ms) {
   return `${minutes}m ${remainingSeconds.toFixed(1)}s`;
 }
 
-function buildBaseEnv() {
-  const env = {
-    ...process.env,
-    BRAINCLAW_SKIP_SETUP_REQUIREMENT: process.env.BRAINCLAW_SKIP_SETUP_REQUIREMENT ?? '1',
-  };
-  // Agent shells export BRAINCLAW_CWD/_PROJECT pointing at the REAL store.
-  // Test helpers spread process.env into every spawned CLI, so without this
-  // strip the whole e2e layer anchors to the developer's live project store:
-  // assertions read empty test dirs, writes LEAK into the real store, and
-  // every command pays real-store lock contention + git commits (observed
-  // 5-13s per spawn → file-level TIMEOUTs). Verified 2026-06-10.
-  delete env.BRAINCLAW_CWD;
-  delete env.BRAINCLAW_PROJECT;
-  delete env.BRAINCLAW_CLAIM_ID;
-  delete env.BRAINCLAW_AGENT;
-  return env;
-}
-
-function buildIsolatedEnv(tmpHome) {
-  const env = buildBaseEnv();
-  env.BRAINCLAW_TEST_MODE = '1';
-  env.HOME = tmpHome;
-  env.USERPROFILE = tmpHome;
-  delete env.HOMEDRIVE;
-  delete env.HOMEPATH;
-  return env;
-}
-
 function writeCapturedOutput(label, output) {
   if (!output.trim()) {
     return;
@@ -164,12 +138,11 @@ export function createTestDescriptor(filepath) {
 
 export async function runTestFile(test, options = {}) {
   const {
-    isolatedHome = false,
+    testMode = false,
     captureOutput = false,
     spawnImpl = spawn,
   } = options;
-  const tmpHome = isolatedHome ? fs.mkdtempSync(path.join(os.tmpdir(), 'brainclaw-test-home-')) : null;
-  const env = isolatedHome ? buildIsolatedEnv(tmpHome) : buildBaseEnv();
+  const env = testMode ? { ...process.env, BRAINCLAW_TEST_MODE: '1' } : process.env;
   const fileStartedAt = Date.now();
 
   return await new Promise((resolve) => {
@@ -178,7 +151,7 @@ export async function runTestFile(test, options = {}) {
     let timedOut = false;
     let finished = false;
 
-    const child = spawnImpl(process.execPath, ['--test', toPlatformPath(test.filepath)], {
+    const child = spawnImpl(process.execPath, ['--import', isolationUrl, '--test', toPlatformPath(test.filepath)], {
       cwd: rootDir,
       env,
       stdio: captureOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit',
@@ -196,9 +169,6 @@ export async function runTestFile(test, options = {}) {
       }
       finished = true;
       clearTimeout(timeoutHandle);
-      if (tmpHome) {
-        fs.rmSync(tmpHome, { recursive: true, force: true });
-      }
       resolve(result);
     };
 
@@ -264,7 +234,7 @@ export async function runSequentialTests(tests, options = {}) {
 
   for (const test of tests) {
     console.log(`\n==> ${test.label}`);
-    const result = await runFile(test, { isolatedHome: false, captureOutput: false });
+    const result = await runFile(test, { testMode: false, captureOutput: false });
     if (!result.ok && result.error) {
       console.error(`Test runner error in ${test.label} after ${formatDuration(result.durationMs)}`);
       console.error(result.error);
@@ -294,7 +264,7 @@ export async function runParallelTests(tests, options = {}) {
 
       const test = tests[currentIndex];
       console.log(`\n==> ${test.label}`);
-      const result = await runFile(test, { isolatedHome: true, captureOutput: true });
+      const result = await runFile(test, { testMode: true, captureOutput: true });
       writeCapturedOutput(test.label, result.output ?? '');
 
       if (!result.ok && result.error) {

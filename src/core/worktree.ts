@@ -929,10 +929,7 @@ export function createWorktree(
     // explicitly pinned a reset), then re-point it to the base. Anything else
     // at the path (foreign dir, other branch) still refuses loudly.
     const attachedPath = findWorktreePathForBranch(listWorktrees(mainWorktreePath), branchName);
-    const sameTarget = attachedPath !== undefined && (process.platform === 'win32'
-      ? path.resolve(attachedPath).toLowerCase() === path.resolve(targetPath).toLowerCase()
-      : path.resolve(attachedPath) === path.resolve(targetPath));
-    if (sameTarget) {
+    if (attachedPath !== undefined && worktreePathKey(attachedPath) === worktreePathKey(targetPath)) {
       // Resolve the base to a SHA in the MAIN repo first: resetWorktreeToRef
       // runs inside the worktree, where a symbolic ref like "HEAD" resolves to
       // the WORKTREE's own tip — a silent no-op reset onto the stale round.

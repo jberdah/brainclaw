@@ -6,6 +6,7 @@
  * per-importer merge; deterministic ordering; empty when no edges; non-indexed
  * resolves_to target skipped; store write/read survives + null-proto re-home.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

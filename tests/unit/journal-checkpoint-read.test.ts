@@ -7,6 +7,7 @@
  * checkpoint) it falls back to reading projection files. The capability is OFF
  * by default, so production reads are unchanged.
  */
+import '../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

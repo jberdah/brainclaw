@@ -24,7 +24,7 @@ import { createRuntimeNote } from './runtime-note.js';
 import { createCandidateFromInput } from './reflect.js';
 import { harvestCandidates, harvestLaneResults, integrateLaneResults } from './harvest.js';
 import { dispatchReviewLoopTurn } from '../core/review-loop-turn-dispatch.js';
-import { ensureTrust, scanMcpWriteText, appendSecurityWarnings } from './mcp-write-support.js';
+import { connectionProvenance, ensureTrust, scanMcpWriteText, appendSecurityWarnings } from './mcp-write-support.js';
 import {
   toolResponse,
   createToolErrorResponse,
@@ -162,6 +162,7 @@ export function handleBclawWriteNote(payload: McpToolExecutionPayload, ctx: McpW
           visibility: 'shared',
           host_id: opIdentity.host_id ?? '',
           note_type: 'observation',
+          provenance: connectionProvenance(identity, cwd, connectionSessionId),
         },
         cwd,
       );
@@ -190,6 +191,7 @@ export function handleBclawWriteNote(payload: McpToolExecutionPayload, ctx: McpW
     cwd,
     sessionId: connectionSessionId,
     model: ctx.currentModel,
+    provenance: connectionProvenance(identity, cwd, connectionSessionId),
   }, false);
   return {
     response: appendSecurityWarnings(toolResponse({
@@ -253,6 +255,7 @@ export function handleBclawQuickCapture(payload: McpToolExecutionPayload, ctx: M
       cwd,
       sessionId: connectionSessionId,
       model: ctx.currentModel,
+      provenance: connectionProvenance(identity, cwd, connectionSessionId),
     }, false);
     return {
       response: appendSecurityWarnings(toolResponse({
@@ -281,6 +284,7 @@ export function handleBclawQuickCapture(payload: McpToolExecutionPayload, ctx: M
     sessionId: connectionSessionId,
     source: 'mcp:quick-capture',
     path: context,
+    provenance: connectionProvenance(identity, cwd, connectionSessionId),
     cwd,
   }, false, false, true);
 

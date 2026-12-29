@@ -16,6 +16,7 @@
  * output — if a future commit re-introduces a CLI-first template, the
  * assertion fails.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';

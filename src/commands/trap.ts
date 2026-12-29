@@ -1,4 +1,4 @@
-import { resolveCurrentAgentName } from '../core/agent-registry.js';
+import { resolveCurrentAgentName, writerProvenance } from '../core/agent-registry.js';
 import { resolveCurrentHostId } from '../core/host.js';
 import { loadConfig } from '../core/config.js';
 import { scanText } from '../core/security.js';
@@ -45,9 +45,11 @@ export function runTrap(text: string, options: TrapOptions = {}): void {
   const visibility = options.visibility ?? 'shared';
   const hostId = visibility === 'shared' ? undefined : resolveCurrentHostId(options.host);
 
+  const writer = resolveCurrentAgentName(cwd);
   const result = createTrap({
     text,
-    author: options.author ?? resolveCurrentAgentName(cwd),
+    author: options.author ?? writer,
+    provenance: writerProvenance({ name: writer }, cwd),
     status: options.status,
     severity: options.severity,
     tags: options.tag,

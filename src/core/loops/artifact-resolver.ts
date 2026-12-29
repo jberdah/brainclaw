@@ -7,10 +7,11 @@ import { memoryDir } from '../io.js';
 /**
  * Safe canonical artifact resolver (pln#630 §7).
  *
- * The single central resolver every loop-artifact reader/writer must use. It
- * replaces the ad-hoc `path.join(dir, body.ref)` (hooks/bootstrap-write.ts) that
- * joined a WORKER-CONTROLLED `ref` straight onto a store dir — a path-traversal
- * hole (`ref: "../../../etc/passwd"` escaped the artifacts dir).
+ * `resolveContainedWorkerPath` is the gate every reader of a WORKER-CONTROLLED
+ * name must go through (used by hooks/bootstrap-write.ts and
+ * hooks/survey-source-reader.ts): joining a `ref` straight onto a store dir is a
+ * path-traversal hole (`ref: "../../../etc/passwd"`). The canonical-store
+ * copy/read functions below have no production caller yet.
  *
  * The safety protocol, mandatory before any state mutation (§7):
  *   1. Brainclaw-generated target basenames — `<artifact_id>.<ext>`, never a
@@ -66,13 +67,31 @@ export function canonicalArtifactPath(loopId: string, artifactId: string, ext: s
 }
 
 /**
- * Validate that a worker-relative path resolves to a real file CONTAINED within
- * `workerRoot` (no `../` escape, no symlink pointing outside). Returns the
- * validated absolute path; throws `containment_violation` / `source_missing`
- * otherwise. This is the mandatory gate before ANY read of a worker-produced
- * artifact (§7 / invariant #7).
+ * Lexical half of the containment check. Both separators and both absolute-path
+ * dialects are judged on EVERY platform: a ref written by a Windows worker can be
+ * read by a POSIX coordinator and vice versa, and the verdict must not depend on
+ * which one happens to read it.
  */
-export function resolveContainedWorkerPath(workerRoot: string, workerRelPath: string, _cwd?: string): string {
+function escapesLexically(relPath: string): boolean {
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, '/'));
+  return normalized === '..'
+    || normalized.startsWith('../')
+    || normalized.startsWith('/') // POSIX absolute, `\foo`, UNC and `\\?\` device paths
+    || /^[A-Za-z]:/.test(normalized); // `C:\foo` and drive-relative `C:foo`
+}
+
+/**
+ * Validate that a worker-relative path resolves to something CONTAINED within
+ * `workerRoot`: no `../` escape, no absolute / drive-letter / UNC path, no
+ * symlink or junction pointing outside. Returns the validated real path; throws
+ * `containment_violation` / `source_missing` otherwise. This is the mandatory
+ * gate before ANY read of a worker-produced artifact (§7 / invariant #7).
+ *
+ * `workerRoot` itself is trusted. When the worker could also have created the
+ * root directory (and thus made it a link), resolve the root through this
+ * function too, from the closest ancestor the worker does not own.
+ */
+export function resolveContainedWorkerPath(workerRoot: string, workerRelPath: string): string {
   // realpath the containment ROOT first (it must exist and be a directory).
   let rootReal: string;
   try {
@@ -80,28 +99,22 @@ export function resolveContainedWorkerPath(workerRoot: string, workerRelPath: st
   } catch {
     throw new ArtifactResolverError('source_missing', `resolveContainedWorkerPath: worker root ${workerRoot} does not resolve`);
   }
-  // Reject an absolute worker path outright — an expected artifact is always
-  // worker-RELATIVE; an absolute path is a red flag we never join.
-  if (path.isAbsolute(workerRelPath)) {
-    throw new ArtifactResolverError('containment_violation', `resolveContainedWorkerPath: absolute worker path "${workerRelPath}" rejected`);
+  // Lexical check BEFORE touching the FS: an escape is refused without revealing
+  // whether its target exists.
+  if (escapesLexically(workerRelPath)) {
+    throw new ArtifactResolverError('containment_violation', `resolveContainedWorkerPath: "${workerRelPath}" is not a path relative to and inside the worker root`);
   }
-  const joined = path.resolve(rootReal, workerRelPath);
-  // Lexical containment check on the joined path BEFORE touching the FS (guards
-  // the case where the target itself does not exist yet).
-  const rootWithSep = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
-  if (joined !== rootReal && !joined.startsWith(rootWithSep)) {
-    throw new ArtifactResolverError('containment_violation', `resolveContainedWorkerPath: "${workerRelPath}" escapes worker root`);
-  }
-  // realpath the target and re-check containment — defeats a symlink inside the
-  // root that points outside it (lexical check alone would pass).
+  // realpath the target and check containment again — defeats a link inside the
+  // root that points outside it (the lexical check alone would pass).
   let targetReal: string;
   try {
-    targetReal = fs.realpathSync(joined);
+    targetReal = fs.realpathSync(path.resolve(rootReal, workerRelPath));
   } catch {
     throw new ArtifactResolverError('source_missing', `resolveContainedWorkerPath: "${workerRelPath}" does not resolve to a file under the worker root`);
   }
+  const rootWithSep = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
   if (targetReal !== rootReal && !targetReal.startsWith(rootWithSep)) {
-    throw new ArtifactResolverError('containment_violation', `resolveContainedWorkerPath: "${workerRelPath}" resolves (via symlink) outside the worker root`);
+    throw new ArtifactResolverError('containment_violation', `resolveContainedWorkerPath: "${workerRelPath}" resolves (via a link) outside the worker root`);
   }
   return targetReal;
 }
@@ -199,6 +212,16 @@ export function copyArtifactToCanonicalStore(input: CopyArtifactInput): CopyArti
   return { canonicalPath, sha256, byte_count, idempotent: false };
 }
 
+/** The legacy payload behind a worker-supplied ref, or undefined when there is none. */
+function resolveLegacyRef(loopId: string, legacyRef: string, cwd?: string): string | undefined {
+  try {
+    return resolveContainedWorkerPath(legacyArtifactsDir(loopId, cwd), legacyRef);
+  } catch (err) {
+    if (err instanceof ArtifactResolverError && err.code === 'source_missing') return undefined;
+    throw err;
+  }
+}
+
 /**
  * Read an artifact payload from the canonical store, falling back to the legacy
  * `loops/threads/<loop_id>/artifacts/<ref>` path for pre-§7 artifacts. When BOTH
@@ -213,10 +236,10 @@ export function readCanonicalArtifact(
 ): Buffer {
   const { legacyRef, expectedSha256, cwd } = opts;
   const canonicalPath = canonicalArtifactPath(loopId, artifactId, ext, cwd);
-  const legacyPath = legacyRef ? path.join(legacyArtifactsDir(loopId, cwd), legacyRef) : undefined;
+  const legacyPath = legacyRef ? resolveLegacyRef(loopId, legacyRef, cwd) : undefined;
 
   const canonicalExists = fs.existsSync(canonicalPath);
-  const legacyExists = legacyPath !== undefined && fs.existsSync(legacyPath);
+  const legacyExists = legacyPath !== undefined;
 
   if (!canonicalExists && !legacyExists) {
     throw new ArtifactResolverError('artifact_missing', `readCanonicalArtifact: ${artifactId} not found (canonical nor legacy)`);

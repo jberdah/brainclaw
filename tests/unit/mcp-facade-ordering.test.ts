@@ -9,6 +9,7 @@
  * bclaw_context as `standard` even though they are intent-dispatcher
  * facades by design. Fix: promote them to `facade` + explicit sort.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PUBLISHED_TOOLS, FACADE_ORDER } from '../../src/commands/mcp.js';

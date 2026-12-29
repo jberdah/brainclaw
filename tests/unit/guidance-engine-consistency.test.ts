@@ -24,6 +24,7 @@
  * list of "things to check" would itself be an unverified guidance surface — it
  * would reproduce the defect one level up.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';

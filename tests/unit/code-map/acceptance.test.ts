@@ -12,6 +12,7 @@
  * warm brief <30ms, changed refresh <50ms, find — must be confirmed on a CALM
  * machine, NOT by this suite. FUNCTIONAL assertions stay strict.
  */
+import '../../helpers/isolate.js';
 import { afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

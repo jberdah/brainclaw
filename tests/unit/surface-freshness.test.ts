@@ -10,6 +10,7 @@
  * every session start — the false-positive failure mode that teaches agents to
  * ignore a channel.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -149,8 +149,8 @@ export type Provenance = z.infer<typeof ProvenanceSchema>;
  * Legacy passthrough kept for backwards compatibility with records
  * that predate slice 3f. Entity shapes carry this (permissive) rather
  * than `ProvenanceSchema.optional()` so that existing files do not
- * fail to parse. New writes go through `stampProvenance()` in
- * entity-operations.ts which enforces the typed shape.
+ * fail to parse. New writes derive it from the writer's identity with
+ * `writerProvenance()` in agent-registry.ts, which returns the typed shape.
  */
 export const ProvenancePassthroughSchema = z.unknown().optional();
 

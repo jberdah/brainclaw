@@ -34,6 +34,7 @@ import { applyHandoffUpdates } from './update-handoff.js';
 import {
   ensureTrust,
   resolveMutationIdentity,
+  connectionProvenance,
   resolveCanonicalAuthor,
   renderAutoRepairWarning,
   scopeMetadataForTarget,
@@ -231,7 +232,7 @@ export function handleBclawCreateCandidate(payload: McpToolExecutionPayload, ctx
       ...(typeof args.narrative === 'string' ? { narrative: String(args.narrative) } : {}),
       ...(Array.isArray(args.related_paths) ? { related_paths: args.related_paths as string[] } : {}),
       ...(typeof args.plan_id === 'string' ? { plan_id: String(args.plan_id) } : {}),
-    }, cwd);
+    }, cwd, connectionProvenance(resolved.identity!, cwd, connectionSessionId));
     appendAuditEntry({
       actor: resolved.identity!.agent_name,
       actor_id: resolved.identity!.agent_id,
@@ -406,6 +407,7 @@ export function handleBclawCorrectHandoff(payload: McpToolExecutionPayload, _ctx
     author: resolvedIdentity.agent_name,
     author_id: resolvedIdentity.agent_id,
     session_id: connectionSessionId,
+    provenance: connectionProvenance(resolvedIdentity, cwd, connectionSessionId),
     review: undefined,
     supersedes: originalId,
   };
@@ -546,13 +548,25 @@ export function handleBclawCreate(payload: McpToolExecutionPayload, ctx: McpWrit
     } else if (data.agent === undefined) {
       data.agent = data.author;
     }
+    // Provenance names the writer, so an explicit author never feeds it: it
+    // comes from the connection, else from the identity args of the call.
+    const provenance = connectionProvenance(
+      rawData.author === undefined
+        ? { agent_name: actor, agent_id: actorId }
+        : {
+            agent_name: typeof args.agent === 'string' ? args.agent : undefined,
+            agent_id: typeof args.agentId === 'string' ? args.agentId : undefined,
+          },
+      cwd,
+      connectionSessionId,
+    );
 
     // S2 (pln#623): scan the primary text field on the MCP path, mirroring the
     // CLI write adapters (which scan the entity text before persisting).
     const createScan = scanMcpWriteText(typeof data.text === 'string' ? data.text : '', targetCwd);
     if (createScan.blockResponse) return { response: createScan.blockResponse };
 
-    const result = createEntity(entity, data, targetCwd);
+    const result = createEntity(entity, data, targetCwd, provenance);
     appendAuditEntry(
       { actor: actor ?? 'unknown', ...(actorId ? { actor_id: actorId } : {}), action: 'create', item_id: result.id, item_type: entity },
       targetCwd,

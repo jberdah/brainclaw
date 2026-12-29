@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';

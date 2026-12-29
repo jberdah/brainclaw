@@ -6,6 +6,7 @@
  * module --resolves_to--> target file emission + core id minting, idempotency,
  * no edge for unresolved/non-indexed targets, and stale-edge stripping.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectImports } from '../../../src/core/code-map/resolve.js';

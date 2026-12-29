@@ -32,6 +32,7 @@
  * inventory below. A new or reclassified callsite fails until someone states what
  * it is — which is the property the regex version only pretended to have.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';

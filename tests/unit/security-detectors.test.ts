@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { runStructuralDetectors, runEntropyDetector, shannonEntropy, maskSecret } from '../../src/core/security-detectors.js';

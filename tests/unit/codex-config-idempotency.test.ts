@@ -13,6 +13,7 @@
  *     the Codex config even though the tools/list response no longer
  *     surfaces them.
  */
+import '../helpers/isolate.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

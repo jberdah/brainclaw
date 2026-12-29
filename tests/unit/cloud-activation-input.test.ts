@@ -11,6 +11,7 @@
  * origine SANS fragment : le code ne peut pas fuir vers une requête HTTP.
  */
 
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

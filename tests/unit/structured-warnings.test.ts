@@ -6,6 +6,7 @@
  * blob and any consumer may be matching on it. The structured channel is only
  * allowed to be additive.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

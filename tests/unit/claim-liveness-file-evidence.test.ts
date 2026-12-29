@@ -13,6 +13,7 @@
  * `session_id`, so it fell straight to the age-only branch. The exact shape of a
  * dispatched sandboxed worker.
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

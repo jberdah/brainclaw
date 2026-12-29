@@ -5,6 +5,7 @@
  * mapper (preflightResultFromEntry) with synthetic SpawnCheckEntry values, and
  * the BRAINCLAW_NO_SPAWN skip + dedupe/aggregation through the async helpers.
  */
+import '../helpers/isolate.js';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

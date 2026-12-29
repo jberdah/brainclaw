@@ -7,6 +7,7 @@
  * `node_modules/**` was compiled to a root-anchored regex. Bare single-segment
  * dir patterns now match the directory at any depth, like .gitignore.
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

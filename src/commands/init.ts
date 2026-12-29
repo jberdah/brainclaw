@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { clearEnumerationMemo } from '../core/entity-locator.js';
-import { registerAgentIdentity, resolveDefaultAgentName, resolveExistingCurrentAgent } from '../core/agent-registry.js';
+import { registerAgentIdentity, resolveDefaultAgentName, resolveEnvAgentName, resolveExistingCurrentAgent } from '../core/agent-registry.js';
 import { MEMORY_DIR, memoryExists, ensureMemoryDir, memoryPath, writeFileAtomic } from '../core/io.js';
 import { emptyState, loadState, saveState } from '../core/state.js';
 import { defaultConfig, loadConfig, saveConfig } from '../core/config.js';
@@ -145,7 +145,8 @@ export async function runInit(options: InitOptions = {}): Promise<void> {
 
   const currentAgent = registerAgentIdentity({
     agentName: existingCurrentAgent?.agent_name ?? resolveDefaultAgentName(),
-    kind: existingCurrentAgent?.kind ?? 'human',
+    // The default name is the OS account, unless the environment names an agent.
+    kind: existingCurrentAgent?.kind ?? (resolveEnvAgentName() ? 'agent' : 'human'),
     trustLevel: 'curator',
     cwd,
     preferredDirName: storageDir,

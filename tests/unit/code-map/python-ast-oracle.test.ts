@@ -18,6 +18,7 @@
  * syntax error (the provider yields parse_error → file node only), and the oversized
  * case is a size-gate, not a semantic case. Both are covered by the provider-oracle.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

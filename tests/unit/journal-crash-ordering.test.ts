@@ -10,6 +10,7 @@
  * state. The OLD ordering (projections first) would have produced the opposite,
  * unrecoverable, result here.
  */
+import '../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

@@ -41,7 +41,7 @@ import {
   type ReleaseClaimAuth,
 } from './claims.js';
 import { listActionRequired } from './actions.js';
-import { listAgentIdentities } from './agent-registry.js';
+import { listAgentIdentities, writerProvenance } from './agent-registry.js';
 import { getCapabilityProfile, getSpawnableAgents, validateAgentForDispatch } from './agent-capability.js';
 import { buildReputationSnapshot, toPublicReputationSummary } from './reputation.js';
 import { loadAllSessions } from './identity.js';
@@ -117,17 +117,6 @@ import type {
   SequenceStatus,
   Trap,
 } from './schema.js';
-
-/**
- * Default provenance stamp applied on create when the caller does not
- * supply one. `user` kind with whatever author is in the payload; the
- * caller can override to 'agent', 'auto_reflect', etc. at write time.
- */
-function defaultProvenance(data: Record<string, unknown>): Provenance {
-  const author = typeof data.author === 'string' ? data.author : undefined;
-  if (author) return { kind: 'user', author };
-  return { kind: 'user' };
-}
 
 /**
  * Default read filter: exclude legacy provenance and low-confidence
@@ -740,10 +729,19 @@ export function getEntity(
 
 // ─── CREATE ────────────────────────────────────────────────────────────
 
+/**
+ * `provenance` says who is writing. A caller that knows (the MCP handlers do)
+ * must pass it: the default can only trust the identity named in the payload.
+ */
 export function createEntity(
   name: EntityName,
   data: Record<string, unknown>,
   cwd: string,
+  provenance: Provenance = writerProvenance({
+    name: (data.agent ?? data.author) as string | undefined,
+    id: data.agent_id as string | undefined,
+    sessionId: data.session_id as string | undefined,
+  }, cwd),
 ): CreateResult {
   assertKnownEntity(name, 'create');
   const proximityKinds = new Set<EntityName>(['decision', 'constraint', 'trap']);
@@ -782,11 +780,11 @@ export function createEntity(
         dependsOn: data.depends_on as string[] | undefined,
         estimatedEffort: data.estimated_effort as number | undefined,
       }, cwd);
-      stampProvenanceOnStateItem('plan', res.id, defaultProvenance(data), cwd);
       return result({ entity: name, id: res.id, short_label: res.shortLabel });
     }
     case 'decision': {
       const res = createDecision({
+        provenance,
         text: requireString(data, 'text'),
         author: requireString(data, 'author'),
         outcome: requireEnum(data, 'outcome', DecisionOutcomeSchema.options, { optional: true }),
@@ -794,31 +792,30 @@ export function createEntity(
         relatedPaths: data.related_paths as string[] | undefined,
         planId: data.plan_id as string | undefined,
       }, cwd);
-      stampProvenanceOnStateItem('decision', res.id, defaultProvenance(data), cwd);
       stampMemoryVerification('decision', res.id, data, cwd);
       return result({ entity: name, id: res.id, short_label: res.shortLabel });
     }
     case 'constraint': {
       const res = createConstraint({
+        provenance,
         text: requireString(data, 'text'),
         author: requireString(data, 'author'),
         category: requireEnum(data, 'category', ConstraintCategorySchema.options, { optional: true }),
         tags: data.tags as string[] | undefined,
         relatedPaths: data.related_paths as string[] | undefined,
       }, cwd);
-      stampProvenanceOnStateItem('constraint', res.id, defaultProvenance(data), cwd);
       stampMemoryVerification('constraint', res.id, data, cwd);
       return result({ entity: name, id: res.id, short_label: res.shortLabel });
     }
     case 'trap': {
       const res = createTrap({
+        provenance,
         text: requireString(data, 'text'),
         author: requireString(data, 'author'),
         severity: requireEnum(data, 'severity', SeveritySchema.options, { optional: true }) ?? 'medium',
         tags: data.tags as string[] | undefined,
         relatedPaths: data.related_paths as string[] | undefined,
       }, cwd);
-      stampProvenanceOnStateItem('trap', res.id, defaultProvenance(data), cwd);
       stampMemoryVerification('trap', res.id, data, cwd);
       return result({ entity: name, id: res.id, short_label: res.shortLabel });
     }
@@ -832,7 +829,7 @@ export function createEntity(
         tags: (data.tags as string[] | undefined) ?? [],
         visibility: requireEnum(data, 'visibility', MemoryVisibilitySchema.options, { optional: true }) ?? 'shared',
         note_type: requireEnum(data, 'note_type', RuntimeNoteTypeSchema.options, { optional: true }) ?? 'observation',
-        provenance: defaultProvenance(data),
+        provenance,
         ...(data.agent_id ? { agent_id: data.agent_id as string } : {}),
         ...(data.project_id ? { project_id: data.project_id as string } : {}),
         ...(data.session_id ? { session_id: data.session_id as string } : {}),
@@ -863,7 +860,7 @@ export function createEntity(
         usage_events: [],
         source: data.source as Candidate['source'],
         origin: data.origin as string | undefined,
-        provenance: defaultProvenance(data),
+        provenance,
       };
       saveCandidate(candidate, cwd);
       return { entity: name, id };
@@ -1364,27 +1361,6 @@ export function transitionEntity(
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────
-
-/**
- * Stamp provenance on a state-resident record (plan, decision, constraint, trap)
- * immediately after create.
- */
-function stampProvenanceOnStateItem(
-  name: 'plan' | 'decision' | 'constraint' | 'trap',
-  id: string,
-  provenance: Provenance,
-  cwd: string,
-): void {
-  mutateState((state) => {
-    const bucket = name === 'plan' ? state.plan_items
-      : name === 'decision' ? state.recent_decisions
-      : name === 'constraint' ? state.active_constraints
-      : state.known_traps;
-    const item = (bucket as Array<Record<string, unknown>>).find((x) => x.id === id);
-    if (!item) return;
-    item.provenance = provenance;
-  }, cwd);
-}
 
 function stampMemoryVerification(
   name: 'decision' | 'constraint' | 'trap',

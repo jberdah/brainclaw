@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CandidateSchema, type Candidate, type LaneResult, type AssignmentArtifact, type AssignmentStatus } from '../core/schema.js';
+import { CandidateSchema, type Candidate, type LaneResult, type AssignmentArtifact, type AssignmentStatus, type Provenance } from '../core/schema.js';
 import { gitEvidence } from '../core/dispatch-status.js';
 import { listCandidates, listArchivedCandidates, saveCandidate } from '../core/candidates.js';
 import { createRuntimeEvent } from '../core/events.js';
@@ -315,7 +315,16 @@ export function harvestCandidates(options: HarvestOptions = {}): HarvestResult {
 
       if (!options.dryRun) {
         try {
-          saveCandidate(candidate, cwd);
+          // Written in a worker's worktree, so an agent wrote it whatever the
+          // file says: `user` in there is a claim nobody checked.
+          saveCandidate({
+            ...candidate,
+            provenance: {
+              kind: 'agent',
+              ...(candidate.author_id ? { agent_id: candidate.author_id } : {}),
+              ...(candidate.session_id ? { session_id: candidate.session_id } : {}),
+            } satisfies Provenance,
+          }, cwd);
           createRuntimeEvent({
             agent,
             event_type: 'candidate_harvested',

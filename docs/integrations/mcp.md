@@ -385,7 +385,9 @@ bclaw_find({ entity: 'decision', filter: { includeLegacy: true, minAutoReflectCo
 // Fetch a specific handoff by short_label
 bclaw_get({ entity: 'handoff', id: 'hnd#42' })
 
-// Create a decision (provenance auto-stamped as kind:user)
+// Create a decision (provenance is derived from the writer's identity: kind:agent,
+// or kind:user when the server's environment names an identity registered as human;
+// `author` and the `agent` argument never make a record kind:user)
 bclaw_create({ entity: 'decision', data: { text: 'switch to postgres', author: 'jberdah' } })
 
 // Transition a candidate (validated against transition matrix)

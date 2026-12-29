@@ -5,6 +5,7 @@
  * and generateBrief content — with emphasis on edge cases and
  * cross-cutting concerns not already in dispatcher.test.ts.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

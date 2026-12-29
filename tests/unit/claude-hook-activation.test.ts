@@ -11,6 +11,7 @@
  * outcome than an unactivated advisory (trp_5f342186 — a hook mechanism may never
  * be the thing that destroys work).
  */
+import '../helpers/isolate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

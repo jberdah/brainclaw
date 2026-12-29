@@ -1,4 +1,4 @@
-import { resolveCurrentAgentName } from '../core/agent-registry.js';
+import { resolveCurrentAgentName, writerProvenance } from '../core/agent-registry.js';
 import { loadConfig } from '../core/config.js';
 import { scanText } from '../core/security.js';
 import { requireInitialized } from '../core/guards.js';
@@ -33,9 +33,11 @@ export function runConstraint(text: string, options: ConstraintOptions = {}): vo
     }
   }
 
+  const writer = resolveCurrentAgentName(cwd);
   const result = createConstraint({
     text,
-    author: options.author ?? resolveCurrentAgentName(cwd),
+    author: options.author ?? writer,
+    provenance: writerProvenance({ name: writer }, cwd),
     category: options.category,
     tags: options.tag,
     relatedPaths: options.path,

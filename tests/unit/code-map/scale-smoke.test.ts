@@ -17,6 +17,7 @@
  * The §12.2 bar (full refresh <30s) is for a CALM machine, not this overloaded
  * Windows CI box.
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

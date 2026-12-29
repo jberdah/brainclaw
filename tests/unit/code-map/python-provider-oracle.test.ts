@@ -15,6 +15,7 @@
  * It does NOT auto-write or regenerate the golden: a drift is a real finding (the
  * provider moved away from the reviewed spec), not a snapshot to bless.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

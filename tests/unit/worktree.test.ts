@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -1296,6 +1297,27 @@ describe('re-dispatch hygiene (trp_e824d2af / trp_72b4e9b3)', () => {
       assert.ok(sidecar.adopted_at, 'adoption is recorded');
     } finally {
       cleanup(repo, targetPath);
+    }
+  });
+
+  it('adopts its worktree when the home directory is reached through a link (git reports the physical path)', () => {
+    const { repo } = initRepo('bclaw-wt-adopt-link-');
+    const realHome = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'bclaw-wt-home-'));
+    const linkedHome = `${realHome}-link`;
+    fs.symlinkSync(realHome, linkedHome, 'junction');
+    const { HOME, USERPROFILE } = process.env;
+    process.env.HOME = linkedHome;
+    process.env.USERPROFILE = linkedHome;
+    const targetPath = resolveWorktreePath(repo, 'feat/adopt-link');
+    try {
+      const wt1 = createWorktree(repo, 'feat/adopt-link');
+      assert.equal(createWorktree(repo, 'feat/adopt-link', { baseRef: 'HEAD', resetExistingBranch: true }), wt1);
+    } finally {
+      cleanup(repo, targetPath);
+      process.env.HOME = HOME;
+      process.env.USERPROFILE = USERPROFILE;
+      fs.unlinkSync(linkedHome);
+      fs.rmSync(realHome, { recursive: true, force: true });
     }
   });
 

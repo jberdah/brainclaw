@@ -22,6 +22,7 @@
  * These tests pin the invariant rather than the plumbing: whatever a brief says
  * about an agent's capabilities must be the same on every path.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

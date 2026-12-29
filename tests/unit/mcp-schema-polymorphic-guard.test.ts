@@ -16,6 +16,7 @@
  * l'est pas, c'est qu'elle passe inaperçue. Le test échoue alors, et son message dit quoi
  * faire — inscrire l'outil dans l'exclusion, pas relâcher le critère.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,7 +1,7 @@
 import { buildOperationalIdentity } from '../core/identity.js';
 import { memoryExists } from '../core/io.js';
 import { loadConfig } from '../core/config.js';
-import { getAgentTrustLevel, requireMinimumTrustLevel, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
+import { getAgentTrustLevel, requireMinimumTrustLevel, processProvenance, requireRegisteredAgentIdentity } from '../core/agent-registry.js';
 import { saveRuntimeNote, generateRuntimeNoteId } from '../core/runtime.js';
 import { loadState } from '../core/state.js';
 import { nowISO } from '../core/ids.js';
@@ -9,7 +9,7 @@ import type { OperationalIdentity } from '../core/identity.js';
 import { createCandidateFromInput } from './reflect.js';
 import { suggestCandidateTypes } from './reflect-runtime-note.js';
 import { validateCliInput, validateCliTtl } from '../core/input-validation.js';
-import type { CandidateType, MemoryVisibility, RuntimeNote } from '../core/schema.js';
+import type { CandidateType, MemoryVisibility, Provenance, RuntimeNote } from '../core/schema.js';
 
 export interface RuntimeNoteOptions {
   agent?: string;
@@ -24,6 +24,8 @@ export interface RuntimeNoteOptions {
   cwd?: string;
   sessionId?: string;
   model?: string;
+  /** Who writes the note, when the caller knows better than `agent`. */
+  provenance?: Provenance;
 }
 
 export interface RuntimeNoteCommandResult {
@@ -103,6 +105,8 @@ export function createRuntimeNote(
     expires_at: expiresAt,
     note_type: 'observation',
     model: options.model,
+    provenance: options.provenance
+      ?? processProvenance({ name: actor.agent, id: actor.agent_id, sessionId: actor.session_id }, options.cwd),
   };
 
   saveRuntimeNote(note, options.cwd);
@@ -158,6 +162,7 @@ function maybeAutoReflectRuntimeNote(note: RuntimeNote, options: RuntimeNoteOpti
     hostId: note.host_id,
     sessionId: note.session_id,
     source: `runtime-note:${note.agent}:${note.id}`,
+    provenance: options.provenance,
     cwd: options.cwd,
   }, false, false, true);
 

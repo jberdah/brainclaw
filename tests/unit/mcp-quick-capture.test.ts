@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { executeMcpToolCall, McpServerConnection } from '../../src/commands/mcp.js';
 import { setAgentTrustLevel } from '../../src/core/agent-registry.js';
+import { readAuditLog } from '../../src/core/audit.js';
 import { listCandidates } from '../../src/core/candidates.js';
 import { listRuntimeNotes } from '../../src/core/runtime.js';
 import { loadState } from '../../src/core/state.js';
@@ -81,6 +84,32 @@ describe('commands/mcp quick capture', () => {
       assert.ok(loadState(workspace.dir).known_traps.some((item) => item.id === structured.promoted_item_id));
     } finally {
       workspace.cleanup();
+    }
+  });
+
+  it('writes into the target store only, not into the one of the working directory', async () => {
+    const elsewhere = createTestWorkspace({ prefix: 'bclaw-mcp-elsewhere-' });
+    const workspace = createTestWorkspace({ prefix: 'bclaw-mcp-quick-capture-' });
+    const restoreCwd = elsewhere.useCwd();
+    const files = (dir: string) => (fs.readdirSync(path.join(dir, '.brainclaw'), { recursive: true }) as string[]).sort();
+    try {
+      setAgentTrustLevel(workspace.currentAgent.agent_name, 'trusted', workspace.dir);
+      const untouched = files(elsewhere.dir);
+      for (const [name, args] of [
+        ['bclaw_quick_capture', { text: 'direct write', type: 'trap' }],
+        ['bclaw_create', { entity: 'trap', data: { text: 'created' } }],
+      ] as const) {
+        const { response } = await executeMcpToolCall({ name, args: { ...args }, cwd: workspace.dir });
+        assert.equal(response.isError, false, JSON.stringify(response));
+      }
+
+      assert.deepEqual(files(elsewhere.dir), untouched);
+      assert.equal(readAuditLog({ action: 'promote_direct' }, workspace.dir).length, 1);
+      assert.deepEqual(loadState(workspace.dir).known_traps.map((trap) => trap.short_label).sort(), ['trp#1', 'trp#2']);
+    } finally {
+      restoreCwd();
+      workspace.cleanup();
+      elsewhere.cleanup();
     }
   });
 

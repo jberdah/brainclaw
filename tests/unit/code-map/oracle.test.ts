@@ -26,6 +26,7 @@
  * The baseline is also auto-written on first run when absent (bootstrap), so the
  * very first green run records the frozen legacy output.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

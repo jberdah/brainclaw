@@ -7,6 +7,7 @@
  * that is not a structural regression. The structural counts are the
  * O(1) claim; flaky wall-clock asserts would only undermine it.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

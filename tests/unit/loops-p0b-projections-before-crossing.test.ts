@@ -4,6 +4,7 @@
  * Every crash before consume must leave the grant armed and repairable; a crash
  * after consume must leave complete projections and never regain spawn authority.
  */
+import '../helpers/isolate.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

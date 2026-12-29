@@ -7,6 +7,7 @@
  * log files at `.brainclaw/coordination/runtime/log/<asgn>.{stdout,stderr}.log`
  * and routes the child's streams there.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

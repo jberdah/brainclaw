@@ -87,7 +87,7 @@ import {
   type McpToolExecutionOutcome,
 } from './mcp-contract.js';
 import { handleMcpReadToolCall } from './mcp-read-handlers.js';
-import { ensureTrust, type McpWriteToolContext } from './mcp-write-support.js';
+import { connectionProvenance, ensureTrust, type McpWriteToolContext } from './mcp-write-support.js';
 
 export async function handleBclawDispatch(args: Record<string, unknown>, ctx: McpWriteToolContext): Promise<McpToolExecutionOutcome> {
   const { cwd, connectionSessionId } = ctx;
@@ -1324,6 +1324,7 @@ export async function handleBclawCoordinate(args: Record<string, unknown>, ctx: 
         created_at: nowISO(),
         author: senderAgent,
         author_id: senderAgentId,
+        provenance: connectionProvenance({ agent_name: senderAgent, agent_id: senderAgentId }, cwd, connectionSessionId),
         tags: ['review'],
         status: 'pending',
         star_count: 0,

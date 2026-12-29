@@ -1,7 +1,7 @@
 import { memoryExists } from '../core/io.js';
 import { mutate } from '../core/mutation-pipeline.js';
 import { rebuildProjectMd } from '../core/markdown.js';
-import { loadCandidate, archiveCandidate, resolveIdOrAlias } from '../core/candidates.js';
+import { loadCandidate, archiveCandidate, promotedProvenance, resolveIdOrAlias } from '../core/candidates.js';
 import { loadState, persistState } from '../core/state.js';
 import { generateIdWithLabel, nowISO } from '../core/ids.js';
 import { generateTrapIdWithLabel } from '../core/traps.js';
@@ -51,6 +51,7 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
   const actor = actorIdentity.agent_name;
 
   let promotedItemId = '';
+  const provenance = promotedProvenance(candidate, cwd);
 
   mutate({ cwd }, () => {
     const state = loadState(cwd);
@@ -71,6 +72,7 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
           status: 'active',
           tags: candidate.tags,
           plan_id: candidate.plan_id,
+          provenance,
         };
         state.active_constraints.push(entry);
         promotedItemId = entryId;
@@ -91,6 +93,7 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
           related_paths: candidate.related_paths,
           plan_id: candidate.plan_id,
           tags: candidate.tags,
+          provenance,
         };
         state.recent_decisions.push(entry);
         promotedItemId = entryId;
@@ -113,6 +116,7 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
           tags: candidate.tags,
           plan_id: candidate.plan_id,
           visibility: 'shared',
+          provenance,
         };
         state.known_traps.push(entry);
         promotedItemId = entryId;
@@ -136,6 +140,7 @@ export function acceptCandidate(id: string, by?: string, cwd?: string, byId?: st
           tags: candidate.tags,
           plan_id: candidate.plan_id,
           narrative: candidate.narrative,
+          provenance,
         };
         state.open_handoffs.push(entry);
         promotedItemId = entryId;

@@ -6,6 +6,7 @@
  * counts). And the fixtures exporter must NEVER leak free text — the store
  * carries private coordination content and fixtures land in a public repo.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
