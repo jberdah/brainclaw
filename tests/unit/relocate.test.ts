@@ -7,6 +7,7 @@ import path from 'node:path';
 import { defaultConfig, saveConfig } from '../../src/core/config.js';
 import { createEntity, getEntity } from '../../src/core/entity-operations.js';
 import { saveClaim } from '../../src/core/claims.js';
+import { upsertProject } from '../../src/core/global-registry.js';
 import { relocateEntity } from '../../src/core/operations/relocate.js';
 import { executeMcpToolCall } from '../../src/commands/mcp.js';
 
@@ -236,6 +237,25 @@ describe('bclaw_transition — entity vs explicit project (dec#153)', () => {
     const res = await executeMcpToolCall({ name: 'bclaw_transition', cwd: a, args: {
       entity: 'plan', id, to: 'in_progress', project: 'app_a', agent: 'tester' } });
     assert.doesNotMatch(JSON.stringify(res), /does not live in project/, 'agreement must not be refused');
+  });
+
+  // The candidates of the caller's store are not every project it can name: the
+  // registry also knows projects deeper than the scan, or outside the caller's tree.
+  it('accepts a named project that holds the record without being a candidate, whatever copy exists here', async () => {
+    const { root, a } = makeWorkspace();
+    const deep = path.join(root, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'app_deep');
+    makeStore(deep, 'app_deep');
+    upsertProject({ project_id: 'prj_app_deep', project_name: 'app_deep', path: deep, git_users: [], agents_seen: [] });
+    const id = mkPlan(a, 'copied by hand');
+    fs.mkdirSync(path.dirname(planFile(deep, id)), { recursive: true });
+    fs.copyFileSync(planFile(a, id), planFile(deep, id));
+
+    const res = await executeMcpToolCall({ name: 'bclaw_transition', cwd: a, args: {
+      entity: 'plan', id, to: 'in_progress', project: 'app_deep', agent: 'tester' } });
+
+    assert.ok(!res.response.isError, JSON.stringify(res.response.content));
+    assert.equal((getEntity('plan', id, deep) as { status?: string }).status, 'in_progress');
+    assert.equal((getEntity('plan', id, a) as { status?: string }).status, 'todo');
   });
 });
 

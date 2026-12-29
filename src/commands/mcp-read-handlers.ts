@@ -51,7 +51,7 @@ import { runDoctor } from './doctor.js';
 import { buildProjectDiscovery, saveDiscoveryProfile, loadDiscoveryProfile, renderDiscoverySummary } from '../core/project-discovery.js';
 import { listCapabilities, listTools as listRegistryTools } from '../core/registries.js';
 import { listAvailableProjectsForSession, switchProject } from './switch.js';
-import { resolveEffectiveCwdInfo, type ResolvedEffectiveCwd } from '../core/store-resolution.js';
+import { isUserLevelHome, resolveEffectiveCwdInfo, type ResolvedEffectiveCwd } from '../core/store-resolution.js';
 import { resolveProjectCwd } from '../core/cross-project.js';
 import { readUnseenEvents, buildNotificationSummary } from '../core/event-log.js';
 import { boundListResult, DEFAULT_FIND_CHAR_BUDGET, projectAgentForRead } from '../core/entity-operations.js';
@@ -918,7 +918,7 @@ function dispatchReadTool(
     if (paginated.length === 0 && !args.recursive) {
       lines.push('No plan items found.');
       // Signal descendant plans when 0 local results
-      if (!args.recursive) {
+      if (!args.recursive && !isUserLevelHome(cwd)) {
         const signalGroups = scanDescendantPlans(cwd, {
           all: args.all as boolean | undefined,
           status: args.status as PlanStatus | undefined,

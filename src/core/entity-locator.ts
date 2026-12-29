@@ -37,7 +37,7 @@ import path from 'node:path';
 import { loadConfig } from './config.js';
 import { resolveCrossProjectLinks } from './cross-project.js';
 import { entityRecordPaths, MEMORY_DIR } from './io.js';
-import { resolvePrimaryStore, resolveWorkspaceRoot } from './store-resolution.js';
+import { isUserLevelHome, resolveStoreChain, resolveWorkspaceRoot } from './store-resolution.js';
 import { scanNestedBrainclawProjectsDetailed, summarizeWorkspaceProjects } from './workspace-projects.js';
 
 /** Entity kinds whose records live in a per-store directory keyed by id. */
@@ -212,6 +212,10 @@ export interface CandidateEnumeration {
    * default ceiling of 6). Surfacing this is the difference between "no such
    * entity" and "I did not look everywhere" — a caller about to REFUSE a mutation
    * needs to know which one it has.
+   *
+   * Unrelated projects elsewhere under the home directory do NOT set it: they are
+   * outside the candidate set, not a branch that was cut. Setting it for them
+   * would make every miss on every machine claim that a depth ceiling was hit.
    */
   incomplete: boolean;
 }
@@ -274,6 +278,50 @@ export function enumerateCandidates(
 }
 
 function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEnumeration {
+  const own = enumerateFrom(cwd, maxDepth);
+  const checkout = mainCheckoutProject(cwd);
+  if (!checkout) return own;
+  const main = enumerateFrom(checkout, maxDepth);
+  const known = new Set(own.stores.map(canonicalKey));
+  return {
+    stores: [...own.stores, ...main.stores.filter((store) => !known.has(canonicalKey(store)))],
+    incomplete: own.incomplete || main.incomplete,
+  };
+}
+
+/**
+ * The project of the main checkout that `cwd` belongs to, when `cwd` is inside a
+ * linked git worktree: the nearest store at or above the same path over there.
+ *
+ * A dispatched worker runs in a worktree under `~/.brainclaw/worktrees`, outside the
+ * tree of its project, and its records live in the project. Read from the files git
+ * writes in every linked worktree, because a lookup must not start a process. A
+ * submodule also has a `.git` file, but no `commondir`.
+ */
+function mainCheckoutProject(cwd: string): string | undefined {
+  const start = path.resolve(cwd);
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    if (fs.existsSync(dotGit)) {
+      try {
+        const gitDir = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, 'utf-8'))?.[1]?.trim();
+        if (!gitDir) return undefined;
+        const absolute = path.resolve(dir, gitDir);
+        const common = path.resolve(absolute, fs.readFileSync(path.join(absolute, 'commondir'), 'utf-8').trim());
+        if (path.basename(common) !== '.git') return undefined; // bare repository: no main checkout
+        const root = path.dirname(common);
+        let project = path.join(root, path.relative(dir, start));
+        while (project !== root && !fs.existsSync(path.join(project, MEMORY_DIR, 'config.yaml'))) project = path.dirname(project);
+        return project;
+      } catch {
+        return undefined; // `.git` is a directory (main checkout), or not a linked worktree
+      }
+    }
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+function enumerateFrom(cwd: string, maxDepth: number): CandidateEnumeration {
   const seen = new Set<string>();
   const ordered: string[] = [];
   let incomplete = false;
@@ -301,6 +349,7 @@ function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEn
    * happened to find, so the scanner now says it (still one scan, no extra I/O).
    */
   const addNested = (root: string): void => {
+    if (isUserLevelHome(root)) return;
     const scan = scanNestedBrainclawProjectsDetailed(root, maxDepth);
     for (const project of scan.projects) add(project.path);
     if (scan.truncated) incomplete = true;
@@ -327,12 +376,18 @@ function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEn
 
   // A workspace root can host nested project stores; so can the workspace root
   // ABOVE us, which is how a child project reaches its siblings.
+  //
+  // When that root is the user-level store, the store itself stays a candidate
+  // (`--store user` and `--store workspace` write plans and claims there), but the
+  // tree to scan is the one of the farthest store BELOW home.
   const wsRoot = resolveWorkspaceRoot(here);
-  if (wsRoot) {
-    add(wsRoot);
-    addNested(wsRoot);
-  } else if (resolvePrimaryStore(here)?.role === 'workspace') {
-    addNested(here);
+  add(wsRoot);
+  const treeRoot = wsRoot && isUserLevelHome(wsRoot)
+    ? resolveStoreChain(here).filter((store) => store.cwd !== wsRoot).at(-1)?.cwd
+    : wsRoot;
+  if (treeRoot) {
+    add(treeRoot);
+    addNested(treeRoot);
   }
 
   // A cross-project link can point at a WORKSPACE, whose own children are then
@@ -388,6 +443,14 @@ function sharedRecordOwner(
     else if (owner !== recordOwner) return undefined;
   }
   return owner;
+}
+
+/** What a miss tells the caller: how far the search went, and what to do about it. */
+export function describeSearch(result: Pick<LocateEntityResult, 'probed' | 'enumeration_incomplete'>): string {
+  return result.enumeration_incomplete
+    ? `${result.probed.length} reachable project(s), and the search hit its depth ceiling so deeper projects were NOT examined`
+    : `all ${result.probed.length} reachable project(s); one outside this tree is reachable only through a cross-project link, `
+      + 'so call from the project that owns the record or link it';
 }
 
 export function locateEntity(

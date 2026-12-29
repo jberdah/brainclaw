@@ -17,6 +17,9 @@ export interface RegisteredProject {
   agents_seen: string[];
 }
 
+/** What a store says about its own project, without asking git. */
+export type ProjectIdentity = Pick<RegisteredProject, 'project_id' | 'project_name' | 'path'>;
+
 export interface GlobalProjectRegistry {
   schema_version: number;
   updated_at: string;
@@ -53,9 +56,10 @@ function readYamlSafe(filePath: string): Record<string, unknown> | undefined {
 // ── Scan a project directory ───────────────────────────────────────────────────
 
 /**
- * Extract registry metadata from a single brainclaw-initialized project.
+ * Identify the brainclaw project at `projectPath`. Two file reads and no process:
+ * nested scans call this for every directory they visit.
  */
-export function scanProject(projectPath: string): RegisteredProject | undefined {
+export function readProjectIdentity(projectPath: string): ProjectIdentity | undefined {
   const brainclawDir = path.join(projectPath, MEMORY_DIR);
   if (!fs.existsSync(brainclawDir)) return undefined;
 
@@ -65,6 +69,17 @@ export function scanProject(projectPath: string): RegisteredProject | undefined 
 
   const projectId = (identity?.project_id ?? config?.project_id ?? 'unknown') as string;
   const projectName = (identity?.project_name ?? config?.project_name ?? path.basename(projectPath)) as string;
+
+  return { project_id: projectId, project_name: projectName, path: projectPath };
+}
+
+/**
+ * Extract registry metadata from a single brainclaw-initialized project.
+ */
+export function scanProject(projectPath: string): RegisteredProject | undefined {
+  const project = readProjectIdentity(projectPath);
+  if (!project) return undefined;
+  const brainclawDir = path.join(projectPath, MEMORY_DIR);
 
   // Git remote
   const gitRemote = runGit(['remote', 'get-url', 'origin'], projectPath);
@@ -99,7 +114,7 @@ export function scanProject(projectPath: string): RegisteredProject | undefined 
     }
   } catch { /* non-fatal */ }
 
-  return { project_id: projectId, project_name: projectName, path: projectPath, git_remote: gitRemote, git_users: gitUsers, last_activity: lastActivity, agents_seen: agentsSeen };
+  return { ...project, git_remote: gitRemote, git_users: gitUsers, last_activity: lastActivity, agents_seen: agentsSeen };
 }
 
 // ── Registry CRUD ──────────────────────────────────────────────────────────────
