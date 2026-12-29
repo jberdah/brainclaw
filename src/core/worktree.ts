@@ -1814,6 +1814,12 @@ function activeClaimWorktreePaths(cwd: string): Set<string> {
  * the authority on liveness: a worktree referenced by an active claim is
  * untouchable — merged or not, clean or not, force or not. The escape hatch is
  * releasing the claim, never bypassing it.
+ *
+ * RUN FROM A LINKED WORKTREE (incident 2026-12-29): the post-merge hook also
+ * fires when master is merged INTO a feature branch. Judged from there, that
+ * branch is merged into its own HEAD and the claims of the main store are out of
+ * sight, so the clean deleted the worktree it was running in. Everything is
+ * judged from the main worktree instead, and the current one is never removed.
  */
 export function cleanMergedWorktrees(
   mainWorktreePath: string,
@@ -1824,11 +1830,20 @@ export function cleanMergedWorktrees(
   // pln#614: resolve the toplevel so an in-tree project scans the same
   // per-project worktree hash createWorktree wrote under (and runs git from the
   // real repo root).
+  const projectCwd = mainWorktreePath;
   mainWorktreePath = resolveGitToplevel(mainWorktreePath);
+  const currentWorktree = worktreePathKey(mainWorktreePath);
 
   // First prune stale git worktree admin entries
   pruneWorktrees(mainWorktreePath);
   result.pruned = true;
+
+  // Git lists the main worktree first; `is_main` is false when a sidecar sits in it.
+  const worktrees = listWorktrees(mainWorktreePath);
+  const main = worktrees[0];
+  // An empty list means git failed: every live worktree would pass for an orphan.
+  if (!main) return result;
+  mainWorktreePath = main.path;
 
   // Get branches already merged into HEAD
   const mergedOutput = runGit(['branch', '--merged', 'HEAD'], mainWorktreePath);
@@ -1841,11 +1856,15 @@ export function cleanMergedWorktrees(
       : [],
   );
 
-  const worktrees = listWorktrees(mainWorktreePath);
-  const protectedPaths = activeClaimWorktreePaths(mainWorktreePath);
+  // The store may sit in a subdirectory of the repository, or beside a bare one.
+  const prefix = runGit(['rev-parse', '--show-prefix'], projectCwd).stdout.trim();
+  const protectedPaths = new Set(
+    [projectCwd, mainWorktreePath, path.join(mainWorktreePath, prefix)]
+      .flatMap((dir) => [...activeClaimWorktreePaths(dir)]),
+  );
 
   for (const wt of worktrees) {
-    if (wt.is_main) continue;
+    if (wt === main || worktreePathKey(wt.path) === currentWorktree) continue;
 
     // Active-claim gate — see the function doc. Checked BEFORE the merged
     // probes and BEFORE `force`: a live dispatched lane is never GC-able.
@@ -1870,7 +1889,12 @@ export function cleanMergedWorktrees(
     // so `worktree clean` removed nothing and worktrees accumulated (pln#525).
     if (!options.force) {
       const status = runGit(['status', '--porcelain=v1', '-z', '--untracked-files=normal'], wt.path);
-      if (status.ok && !worktreeHasOnlyBirthNoise(status.stdout)) {
+      // Fail closed: a status that timed out may hide uncommitted work.
+      if (!status.ok) {
+        result.skipped.push({ path: wt.path, reason: 'status unreadable' });
+        continue;
+      }
+      if (!worktreeHasOnlyBirthNoise(status.stdout)) {
         result.skipped.push({ path: wt.path, reason: 'uncommitted changes' });
         continue;
       }
@@ -2026,7 +2050,7 @@ function cleanOrphanWorktreeDirs(
   const base = worktreesBaseDir(mainWorktreePath);
   if (!fs.existsSync(base)) return;
 
-  const activePaths = new Set(activeWorktrees.map((wt) => path.resolve(wt.path)));
+  const activePaths = new Set(activeWorktrees.map((wt) => worktreePathKey(wt.path)));
 
   let entries: fs.Dirent[];
   try {
@@ -2038,7 +2062,7 @@ function cleanOrphanWorktreeDirs(
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const dirPath = path.resolve(path.join(base, entry.name));
-    if (activePaths.has(dirPath)) continue;
+    if (activePaths.has(worktreePathKey(dirPath))) continue;
 
     // Active-claim gate: a dir whose git admin entry vanished can still host a
     // LIVE agent (the 2026-08-10 incident left exactly this state behind). If a
