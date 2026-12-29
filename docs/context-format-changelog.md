@@ -1,12 +1,18 @@
 # Context Format Changelog
 
-## 1.3 (planned / not yet emitted as `context_schema`)
+## 1.3
 
+Readers that took open plans from `selected` must read `plan_summary`.
+
+- Open plans moved from `selected` to `plan_summary`.
+- With a target, `selected` and `cross_project_items` hold only the items that concern it.
+- Added `omitted` (`{ what, count, via }`), which counts what was left out and names the call that returns it.
+- Added `text_truncated` on items whose text was shortened, and `inherited` on items of a parent store.
+- `budget_tokens` / `maxChars` cover the whole response.
 - Added `available_capabilities` field to structured context containing registered project capabilities with metadata (id, name, category)
 - Added `available_tools` field to structured context containing registered project tools with metadata (id, name, type)
 - Enhanced text output to include "Available Capabilities" and "Available Tools" sections when metadata is present
 - Added discovery hints pointing users to `bclaw_get_capabilities`, `bclaw_list_tools`, and `bclaw_search_tools` MCP tools
-- These fields are currently additive enrichments around the `1.2` contract; update `CONTEXT_SCHEMA_VERSION` before treating this section as the shipped schema version
 
 ## 1.2
 

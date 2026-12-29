@@ -32,7 +32,7 @@ import { buildEstimationReport } from '../commands/estimation-report.js';
 import { detectStaleness, type StalenessWarning } from './staleness.js';
 import type { Claim, Decision, InstructionEntry, PlanItem, ProjectMode, ProjectStrategy, State } from './schema.js';
 
-export const CONTEXT_SCHEMA_VERSION = '1.2';
+export const CONTEXT_SCHEMA_VERSION = '1.3';
 
 export interface ContextOptions {
   target?: string;

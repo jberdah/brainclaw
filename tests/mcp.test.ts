@@ -767,7 +767,7 @@ describe('MCP server', () => {
         },
       });
 
-      assert.equal(context.result.structuredContent.context_schema, '1.2');
+      assert.equal(context.result.structuredContent.context_schema, '1.3');
       assert.equal(context.result.structuredContent.memory_density, 'low');
       assert.equal(context.result.structuredContent.bootstrap_available, true);
       assert.ok(Array.isArray(context.result.structuredContent.derived_signals));
@@ -802,7 +802,7 @@ describe('MCP server', () => {
           },
         },
       });
-      assert.equal(diffedContext.result.structuredContent.context_schema, '1.2');
+      assert.equal(diffedContext.result.structuredContent.context_schema, '1.3');
       assert.equal(diffedContext.result.structuredContent.context_diff.since_session, startedSessionId);
       assert.equal(diffedContext.result.structuredContent.context_diff.counts.decisions, 1);
     } finally {
@@ -837,7 +837,7 @@ describe('MCP server', () => {
 
       // context embedded
       assert.ok(response.result.context, 'context should be present in structured output');
-      assert.equal(response.result.context.context_schema, '1.2');
+      assert.equal(response.result.context.context_schema, '1.3');
 
       // board embedded
       assert.ok(response.result.board, 'board should be present in structured output');

@@ -649,7 +649,7 @@ describe('commands/mcp read tools', () => {
       derived_signals?: Array<{ seed_kind: string }>;
       agent_tooling?: { agents_rules: string[] };
     };
-    assert.equal(contextStructured.context_schema, '1.2');
+    assert.equal(contextStructured.context_schema, '1.3');
     assert.equal(contextStructured.memory_density, 'low');
     assert.equal(contextStructured.bootstrap_available, true);
     assert.ok((contextStructured.derived_signals?.length ?? 0) > 0);
@@ -816,7 +816,7 @@ describe('commands/mcp read tools', () => {
       context_schema: string;
       context_diff?: { since_session?: string; counts: { decisions: number; total: number } };
     };
-    assert.equal(structured.context_schema, '1.2');
+    assert.equal(structured.context_schema, '1.3');
     assert.equal(structured.context_diff?.since_session, sessionId);
     assert.equal(structured.context_diff?.counts.decisions, 1);
     assert.equal(structured.context_diff?.counts.total, 1);

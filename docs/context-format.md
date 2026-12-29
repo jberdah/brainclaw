@@ -2,7 +2,7 @@
 
 `brainclaw context` (CLI) and `bclaw_context` (MCP) expose a versioned public contract for agent consumers.
 
-Current version: `1.2`
+Current version: `1.3`
 
 ## Stable top-level fields
 
@@ -16,6 +16,8 @@ Current version: `1.2`
 - `scoped_activity`
 - `context_diff`
 - `selected`
+- `plan_summary`
+- `omitted`
 
 ## Compatibility policy
 
@@ -23,6 +25,13 @@ Current version: `1.2`
 - Breaking changes bump the major version.
 - Fields listed above are treated as public and stable for agent consumers.
 - Future enrichments should prefer optional fields over reshaping existing ones.
+
+## `1.3` changes over `1.2`
+
+- Open plans are listed in `plan_summary`, no longer in `selected`.
+- With a target, `selected` holds only what concerns it, so it can be short or empty. `cross_project_items` follows the same rule.
+- New optional fields: `omitted`, `text_truncated` and `inherited` (see Semantics).
+- A budget covers the whole response, not only the items.
 
 ## `1.2` additions over `1.1`
 
