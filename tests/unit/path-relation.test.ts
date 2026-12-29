@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { pathRelation, textMentionsIdentifier, type PathRelation } from '../../src/core/path-relation.js';
