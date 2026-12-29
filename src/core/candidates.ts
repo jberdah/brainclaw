@@ -132,6 +132,27 @@ export function loadCandidate(id: string, cwd?: string): Candidate {
   return candidateStore('pending', cwd).load(id);
 }
 
+/**
+ * Load a proposal nobody has decided on yet, by id or short label: pending in
+ * the inbox, or left `pending` in inbox/accepted by the versions whose
+ * bclaw_transition archived an accepted proposal without promoting it.
+ */
+export function loadUndecidedCandidate(input: string, cwd?: string): Candidate {
+  const matches = (candidate: Candidate): boolean => candidate.id === input || candidate.short_label === input;
+  if (!listCandidates(undefined, cwd).some(matches)) {
+    const accepted = listArchivedCandidates('accepted', cwd).find(matches);
+    if (accepted?.status === 'pending') return accepted;
+    if (accepted || listArchivedCandidates('rejected', cwd).some(matches)) {
+      throw new Error(`Candidate '${input}' is already ${accepted ? 'accepted' : 'rejected'}.`);
+    }
+  }
+  const candidate = loadCandidate(resolveIdOrAlias(input, cwd), cwd);
+  if (candidate.status !== 'pending') {
+    throw new Error(`Candidate '${input}' is already ${candidate.status}.`);
+  }
+  return candidate;
+}
+
 export function updateCandidate(candidate: Candidate, cwd?: string): void {
   saveCandidate(candidate, cwd);
 }
@@ -292,7 +313,7 @@ export function generateCandidateIdWithLabel(cwd?: string): { id: string; short_
 
 /**
  * Resolve a candidate alias (`cnd#47`) or hash ID to the canonical hash ID.
- * Searches pending inbox only — use `resolveArchivedIdOrAlias` for historical items.
+ * Searches the pending inbox only.
  */
 export function resolveIdOrAlias(input: string, cwd?: string): string {
   if (!/^[a-z]+#\d+$/.test(input)) return input;

@@ -1273,12 +1273,18 @@ export function transitionEntity(
       return { entity: name, id, from, to, side_effects: sideEffects };
     }
     case 'candidate': {
-      const candidate = loadCandidate(id, cwd);
-      if (to === 'accepted' || to === 'rejected') {
-        archiveCandidate(candidate, to, cwd);
-        return { entity: name, id, from, to, side_effects: sideEffects };
+      if (to !== 'rejected') {
+        // This layer could only archive the proposal, which would lose it:
+        // accepting also promotes it to memory (commands/accept.ts).
+        throw new Error(
+          `Candidate '${id}' must be promoted to memory, not only marked accepted. Run \`brainclaw accept ${id}\`.`,
+        );
       }
-      throw new InvalidTransitionError(name, from, to);
+      // No resolved_at: closing a stale proposal says nothing against its author,
+      // and the circuit breaker counts the rejections dated within its window.
+      const candidate: Candidate = { ...loadCandidate(id, cwd), status: 'rejected', resolution_reason: _reason };
+      archiveCandidate(candidate, 'rejected', cwd);
+      return { entity: name, id, from, to, side_effects: sideEffects };
     }
     case 'assignment': {
       if (currentAttemptRunIdForAssignment(id, cwd)) {
