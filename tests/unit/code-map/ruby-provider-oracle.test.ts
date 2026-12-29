@@ -7,6 +7,7 @@
  * dogfood (sinatra) asserting the queries survive real Ruby — parsed, symbols>files,
  * zero extraction_error — SKIPPED gracefully when the corpus isn't cloned (CI).
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

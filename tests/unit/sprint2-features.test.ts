@@ -5,6 +5,7 @@
  * - scope-briefing (renderContextBriefing)
  * - doctor effective tier (assessAgentIntegrationReadiness)
  */
+import '../helpers/isolate.js';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

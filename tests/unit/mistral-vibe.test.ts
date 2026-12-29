@@ -9,6 +9,7 @@
  *   - Auto-detection (~/.vibe directory, VIBE_HOME env)
  */
 
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

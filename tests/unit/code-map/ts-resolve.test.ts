@@ -2,6 +2,7 @@
  * Code Map P1c — TypeScriptProvider.resolveImport (file-level resolution rules).
  * Mock ctx file-set; asserts relative + extension/index + ESM .js→.ts + bare/missing.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

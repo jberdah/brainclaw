@@ -19,6 +19,7 @@
  * Handler-level wiring (each write handler calls scanMcpWriteText before the
  * write) is additionally exercised end-to-end by tests/mcp.test.ts.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

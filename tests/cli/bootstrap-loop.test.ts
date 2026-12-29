@@ -5,6 +5,7 @@
  * child-process spawn. Fixtures use openLoop(BOOTSTRAP_PRESET, ...) so
  * the find-existing branch sees a real bootstrap loop on disk.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

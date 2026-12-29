@@ -13,6 +13,7 @@
  * grammar wasm, and every provider's .scm assets exist — and cross-checks that the
  * default registry's bundled languages (incl. php, java) are all covered.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

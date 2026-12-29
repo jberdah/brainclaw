@@ -3,6 +3,7 @@
  * modules are stored under tests/fixtures/code-map/relevance; importers are
  * generated in the copied temp project so their count is explicit in the test.
  */
+import '../../helpers/isolate.js';
 import { afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

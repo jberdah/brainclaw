@@ -12,6 +12,7 @@
  * so a provider wiring/contract regression (wrong lang routing, a resolver that
  * returns an absolute or non-indexed path, a mis-minted id) fails HERE.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectImports } from '../../../src/core/code-map/resolve.js';

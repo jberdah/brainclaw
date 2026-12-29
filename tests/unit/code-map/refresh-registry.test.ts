@@ -11,6 +11,7 @@
  *
  * (Per-shard byte-equality vs pre-P1a is the orchestrator's dogfood gate, not here.)
  */
+import '../../helpers/isolate.js';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

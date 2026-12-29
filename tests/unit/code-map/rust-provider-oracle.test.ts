@@ -9,6 +9,7 @@
  * is a cargo workspace (crates nested under each crate's src dir), so the dogfood
  * walks recursively for `.rs` files rather than a flat readdir.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

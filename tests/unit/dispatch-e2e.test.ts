@@ -5,6 +5,7 @@
  * for each supported agent type (Codex, Claude CLI, Copilot CLI).
  * Also covers: 4-factor scoring, check-before-spawn guard, generateDispatchBrief.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

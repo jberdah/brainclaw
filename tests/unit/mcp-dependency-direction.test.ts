@@ -7,6 +7,7 @@
  *   (b) the extracted boundary modules never import commands/mcp.js;
  *   (c) no src/core/** module imports ../commands/mcp*.js at any depth.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

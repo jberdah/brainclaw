@@ -13,6 +13,7 @@
  *      octets sur la seule partie utile au tri ;
  *   3. une entrée déjà courte n'est pas marquée — un marqueur pour rien est du bruit.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

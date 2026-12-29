@@ -26,6 +26,7 @@
  * reaches). Review caught it. The emission assertions below are the ones that
  * matter; the helper assertions merely localise a failure.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

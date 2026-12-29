@@ -8,6 +8,7 @@
  * We invoke runInit directly (no subprocess) but keep the test process's
  * cwd pointed at an *unrelated* temp directory to prove that `--cwd` wins.
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

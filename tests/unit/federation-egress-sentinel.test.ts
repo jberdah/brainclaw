@@ -14,6 +14,7 @@
  * strict-schema envelope refuses unknown top-level keys, so wave-2 code cannot
  * regress by re-adding a leak-carrying field on the top of the message.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

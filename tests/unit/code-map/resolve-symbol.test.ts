@@ -7,6 +7,7 @@
  * edge; B confidence inherits A's; A resolves_to unchanged (additive); dedup; stale B
  * strip; idempotency.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectImports } from '../../../src/core/code-map/resolve.js';

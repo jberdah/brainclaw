@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { McpTaskRunner, type JsonRpcId, type McpToolExecutionOutcome, type McpToolExecutionPayload } from '../../src/commands/mcp.js';

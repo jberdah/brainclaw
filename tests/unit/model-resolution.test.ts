@@ -8,6 +8,7 @@
  * pseudo-identity. Profiles with subcommands can place the flag after that
  * subcommand, e.g. `codex exec --model <model>`.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 

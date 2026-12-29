@@ -4,6 +4,7 @@
  * operates file-direct on the coordination stores, so the tests set up
  * the directory layout by hand rather than going through full store APIs.
  */
+import '../helpers/isolate.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

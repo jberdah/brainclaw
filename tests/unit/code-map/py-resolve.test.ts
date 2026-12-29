@@ -4,6 +4,7 @@
  * parent-package + absolute dotted (root-relative) + module-shadows-package +
  * stdlib/missing = no edge.
  */
+import '../../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { pythonProvider } from '../../../src/core/code-map/lang/python/index.js';

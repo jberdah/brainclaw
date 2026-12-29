@@ -11,6 +11,7 @@
  * `node` round-trip validates the mechanism end-to-end without needing
  * claude/codex installed (the agent-specific shim still needs live validation).
  */
+import '../helpers/isolate.js';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

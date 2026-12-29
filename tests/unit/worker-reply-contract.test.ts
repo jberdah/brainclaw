@@ -16,6 +16,7 @@
  *      actually delivered to a critic) contains the section, survives memory
  *      truncation, and freezes the dispatch phase.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

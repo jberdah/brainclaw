@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePackageSpec, parseListEntry, matchesEntry, matchesAnyEntry } from '../../src/core/security-packages.js';

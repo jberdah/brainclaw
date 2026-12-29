@@ -15,6 +15,7 @@
  * qui, elle, spawne de vrais workers — SURVIT. Retirer les deux aurait été le vrai
  * accident.
  */
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -9,6 +9,7 @@
  *   - a cap pools per host-binary (claude-code + claude-sonnet share `claude`)
  *   - JSON-safe serialization (Infinity → null)
  */
+import '../helpers/isolate.js';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -13,6 +13,7 @@
  * LEGACY IDENTITY span per item (for lexical multi-declarators that is the shared
  * enclosing-statement span) plus an `ordinal` — the finalizer owns everything else.
  */
+import '../../helpers/isolate.js';
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

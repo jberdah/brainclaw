@@ -1,3 +1,4 @@
+import '../helpers/isolate.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderBrainclawSection, type InstructionTemplateInput } from '../../src/core/instruction-templates.js';

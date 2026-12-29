@@ -12,6 +12,7 @@
  * directory, never an identity or a store, and that helper mutates process-wide
  * env which is not safe under node's concurrent test-FILE execution.
  */
+import '../helpers/isolate.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
