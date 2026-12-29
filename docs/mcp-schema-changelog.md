@@ -19,6 +19,9 @@ guarantees this changelog follows.
 - Both now require trust level `trusted`, as `bclaw_accept` / `bclaw_reject`
   did: a contributor gets a `trust_error`, and nothing changes. With `project`,
   the trust level is read in the target project.
+- The reviewer is the identity the server recognizes for the connection. Naming
+  a trusted one, in the call or when starting a session, gets an
+  `identity_error`.
 
 No input schema changed.
 

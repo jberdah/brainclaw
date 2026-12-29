@@ -23,7 +23,7 @@ import { createEntity, updateEntity, removeEntity, transitionEntity, type Transi
 import { relocateEntity } from '../core/operations/relocate.js';
 import { createPlan, deletePlan as deletePlanOp } from '../core/operations/plan.js';
 import type { PlanType, Priority } from '../core/schema.js';
-import { loadCandidate } from '../core/candidates.js';
+import { loadCandidate, loadUndecidedCandidate } from '../core/candidates.js';
 import { resolveCrossProjectWritableTarget, resolveProjectCwd, writeCrossProjectSignal } from '../core/cross-project.js';
 import { findAgentIdentityByName, hasMinimumTrustLevel, listAgentIdentities } from '../core/agent-registry.js';
 import { createEntityNextActions, transitionNextActions } from '../core/next-actions.js';
@@ -33,6 +33,7 @@ import { rejectCandidate } from './reject.js';
 import { applyHandoffUpdates } from './update-handoff.js';
 import {
   ensureTrust,
+  resolveConnectionPrincipal,
   resolveMutationIdentity,
   connectionProvenance,
   resolveCanonicalAuthor,
@@ -712,7 +713,9 @@ export function handleBclawMove(payload: McpToolExecutionPayload, _ctx: McpWrite
 
 /**
  * Resolve who reviews a proposal of the project at `targetCwd`, and require the
- * trust `brainclaw accept` requires. For another project, the caller is named by
+ * trust `brainclaw accept` requires. The server must know the caller by itself:
+ * a refused agent could otherwise review by naming the curator, in the call or
+ * when it starts its session. For another project, the caller is named by
  * its own project and judged by the trust that name has in the target: resolved
  * in the target directly, a caller nobody knows would become the only identity
  * registered there, usually the human who created it.
@@ -724,6 +727,15 @@ function resolveReviewer(
   sessionId?: string,
 ): ReturnType<typeof ensureTrust> {
   const fields = { nameField: 'agent', idField: 'agentId' };
+  if (!resolveConnectionPrincipal(cwd, sessionId)) {
+    return {
+      error: {
+        kind: 'identity_error',
+        message: 'the server cannot match this connection to a registered agent, and a name given by the caller is no proof. '
+          + 'Register the agent and set BRAINCLAW_AGENT_NAME in the environment of its MCP server.',
+      },
+    };
+  }
   if (path.resolve(targetCwd) === path.resolve(cwd)) return ensureTrust(args, fields, 'trusted', cwd, sessionId);
   const caller = resolveMutationIdentity(args, fields, cwd, sessionId);
   if ('error' in caller) return caller;
@@ -745,6 +757,8 @@ function reviewCandidate(
   const { args, cwd, connectionSessionId } = payload;
   const { identity, error } = resolveReviewer(args, cwd, targetCwd, connectionSessionId);
   if (!identity) {
+    // Throws when there is nothing left to review, which no reviewer could change.
+    loadUndecidedCandidate(id, targetCwd);
     const reviewers = listAgentIdentities(targetCwd)
       .filter((agent) => hasMinimumTrustLevel(agent.trust_level ?? 'contributor', 'trusted'))
       .map((agent) => agent.agent_name);

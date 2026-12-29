@@ -30,11 +30,12 @@ function count(entity: EntityName, dir: string): number {
   return listEntities(entity, dir, { includeLegacy: true }).total;
 }
 
-async function review(cwd: string, args: Record<string, unknown>) {
+async function review(cwd: string, args: Record<string, unknown>, connectionSessionId?: string) {
   const { response } = await executeMcpToolCall({
     name: 'bclaw_transition',
     args: { entity: 'candidate', ...args },
     cwd,
+    connectionSessionId,
   });
   return {
     isError: response.isError,
@@ -123,6 +124,23 @@ describe('bclaw_transition reviews a candidate', () => {
     assert.deepEqual(snapshot(workspace.dir), before);
   });
 
+  it('does not send a contributor to a reviewer for a proposal nobody can review', async () => {
+    workspace.registerAgent('codex');
+    const accepted = propose(workspace.dir);
+    acceptCandidate(accepted, 'alice', workspace.dir);
+    process.env.BRAINCLAW_AGENT = process.env.BRAINCLAW_AGENT_NAME = 'codex';
+    delete process.env.BRAINCLAW_AGENT_ID;
+    const before = snapshot(workspace.dir);
+
+    for (const [id, expected] of [['cnd_missing', /not found/], [accepted, /already accepted/]] as const) {
+      const refused = await review(workspace.dir, { id, to: 'accepted' });
+      assert.equal(refused.isError, true);
+      assert.match(refused.text, expected);
+      assert.doesNotMatch(refused.text, /Ask alice/);
+    }
+    assert.deepEqual(snapshot(workspace.dir), before);
+  });
+
   it('a second call reports the first decision and creates nothing', async () => {
     const accepted = propose(workspace.dir);
     await review(workspace.dir, { id: accepted, to: 'accepted' });
@@ -180,6 +198,30 @@ describe('bclaw_transition reviews a candidate', () => {
       assert.match(refused.text, new RegExp(`Ask alice to run \`brainclaw accept ${id} --by`));
       assert.deepEqual(snapshot(workspace.dir), before);
     });
+
+    it('naming a reviewer, in the call or for the session, does not make the caller that reviewer', async () => {
+      delete process.env.BRAINCLAW_OBSERVER;
+      workspace.registerAgent('codex');
+      const id = propose(workspace.dir);
+      const { nextConnectionSessionId } = await executeMcpToolCall({
+        name: 'bclaw_session_start',
+        args: { agent: 'alice' },
+        cwd: workspace.dir,
+      });
+      assert.ok(nextConnectionSessionId);
+
+      for (const [args, sessionId] of [
+        [{ agent: 'alice' }, undefined],
+        [{ agentId: workspace.currentAgent.agent_id }, undefined],
+        [{}, nextConnectionSessionId],
+      ] as const) {
+        const refused = await review(workspace.dir, { id, to: 'accepted', ...args }, sessionId);
+        assert.equal(refused.data.error?.kind, 'identity_error', refused.text);
+        assert.match(refused.text, /BRAINCLAW_AGENT_NAME/);
+      }
+      assert.equal(loadCandidate(id, workspace.dir).status, 'pending');
+      assert.equal(count('decision', workspace.dir), 0);
+    });
   });
 
   describe('with a project', () => {
@@ -211,6 +253,9 @@ describe('bclaw_transition reviews a candidate', () => {
       const contributor = await review(source.dir, { id, to: 'accepted', project: 'target' });
       assert.equal(contributor.data.error?.kind, 'trust_error');
       assert.match(contributor.text, /'codex' has level 'contributor'/);
+      const elsewhere = await review(source.dir, { id: propose(source.dir), to: 'accepted', project: 'target' });
+      assert.match(elsewhere.text, /not found/);
+      assert.doesNotMatch(elsewhere.text, /Ask alice/);
       assert.equal(loadCandidate(id, workspace.dir).status, 'pending');
       assert.equal(count('decision', workspace.dir), 0);
     });

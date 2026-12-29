@@ -297,6 +297,9 @@ Notes:
 - `to="rejected"` archives it with the reviewer and the `reason`.
 - Both require trust level `trusted` or `curator`. A refused call changes
   nothing; its error names the reviewers and the command they can run.
+- The server must recognize the caller by itself (`BRAINCLAW_AGENT_NAME` in its
+  environment, a detected agent, or the only registered identity). A name given
+  in the call or to a session is not enough.
 - With `project`, the caller is identified in its own project, then needs that
   trust level under the same name in the project whose memory changes.
 - A candidate that is already accepted or rejected is reported as such.
