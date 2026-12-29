@@ -18,7 +18,7 @@ import { buildContext } from '../core/context.js';
 import { detectCommitsBehindMainDetailed } from '../core/execution-context.js';
 import { checkBrainclawInstallableUpdate, renderBrainclawInstallableUpdateNotice } from '../core/brainclaw-version.js';
 import { loadConfig } from '../core/config.js';
-import { isLocatableId, locateEntity } from '../core/entity-locator.js';
+import { describeSearch, isLocatableId, locateEntity } from '../core/entity-locator.js';
 import { logger } from '../core/logger.js';
 import { generateClaimId, loadClaim, saveClaim, adoptClaimSession, releaseClaimWithCascade, claimBaselineFields } from '../core/claims.js';
 import { releaseClaimNextActions } from '../core/next-actions.js';
@@ -327,14 +327,11 @@ export async function handleBclawReleaseClaim(payload: McpToolExecutionPayload, 
   try {
     routedClaim = loadClaim(claimId, cwd); // validate existence before delegating
   } catch {
-    const scope = located.enumeration_incomplete
-      ? `${located.probed.length} reachable project(s), and the search hit its depth ceiling so deeper projects were NOT examined`
-      : `all ${located.probed.length} reachable project(s)`;
     logger.warn(`claim not found: ${claimId} — searched ${located.probed.join(', ')}`);
     return {
       response: createToolErrorResponse(
         'not_found',
-        `Claim not found: ${claimId} (searched ${scope})`,
+        `Claim not found: ${claimId} (searched ${describeSearch(located)})`,
         { claim_id: claimId, searched_count: located.probed.length, enumeration_incomplete: located.enumeration_incomplete },
       ),
     };
@@ -769,14 +766,11 @@ export async function handleBclawAssignmentUpdate(payload: McpToolExecutionPaylo
       // The COUNT and the truncation flag are actionable and disclose nothing; the
       // absolute store PATHS did (review P2-4: a contributor in A could submit an
       // absent id and enumerate linked/nested project paths), so they go to the log.
-      const scope = located.enumeration_incomplete
-        ? `${located.probed.length} reachable project(s), and the search hit its depth ceiling so deeper projects were NOT examined`
-        : `all ${located.probed.length} reachable project(s)`;
       logger.warn(`assignment not found: ${assignmentId} — searched ${located.probed.join(', ')}`);
       return {
         response: createToolErrorResponse(
           'not_found',
-          `Assignment not found: ${assignmentId} (searched ${scope})`,
+          `Assignment not found: ${assignmentId} (searched ${describeSearch(located)})`,
           {
             assignment_id: assignmentId,
             searched_count: located.probed.length,

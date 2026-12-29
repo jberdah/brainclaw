@@ -116,6 +116,42 @@ describe('locating a record on a machine with a user-level store', () => {
     assert.equal(result?.enumeration_incomplete, false, 'nothing reachable from here was cut');
   });
 
+  for (const committed of [false, true]) {
+    it(`a worker in a git worktree reaches its project (${committed ? '.brainclaw committed' : '.brainclaw ignored'})`, () => {
+      const git = (...args: string[]): void => {
+        childProcess.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: app, stdio: 'pipe' });
+      };
+      fs.writeFileSync(path.join(app, '.gitignore'), committed ? '.brainclaw/coordination/\n' : '.brainclaw/\n');
+      git('init', '-q');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'fixture');
+      const worktree = path.join(home, '.brainclaw', 'worktrees', 'lane');
+      git('worktree', 'add', '-q', '-b', 'lane', worktree);
+      assert.equal(fs.existsSync(path.join(worktree, '.brainclaw', 'config.yaml')), committed);
+      seedClaim(app, 'clm_lane');
+      seedClaim(unrelated, 'clm_lane');
+
+      for (const cwd of [worktree, path.join(worktree, 'src')]) {
+        const read = directoriesRead(() => {
+          const result = locateEntity('claim', 'clm_lane', cwd);
+          assert.equal(result.status, 'found');
+          assert.equal(fs.realpathSync.native(result.location!.cwd), fs.realpathSync.native(app));
+        });
+        assertHomeNotWalked(read);
+      }
+    });
+  }
+
+  it('a miss says how to reach a project that is not linked', async () => {
+    registerAgentIdentity({ agentName: 'worker', kind: 'agent', cwd: app });
+    seedClaim(unrelated, 'clm_elsewhere');
+    const { response } = await executeMcpToolCall({
+      name: 'bclaw_release_claim', args: { id: 'clm_elsewhere', agent: 'worker' }, cwd: app,
+    });
+    assert.ok(response.isError);
+    assert.match(JSON.stringify(response.content), /call from the project that owns the record or link it/);
+  });
+
   it('bclaw_release_claim answers from the project, without walking home', async () => {
     registerAgentIdentity({ agentName: 'worker', kind: 'agent', cwd: app });
     seedClaim(app, 'clm_release');

@@ -278,6 +278,50 @@ export function enumerateCandidates(
 }
 
 function enumerateCandidatesUncached(cwd: string, maxDepth: number): CandidateEnumeration {
+  const own = enumerateFrom(cwd, maxDepth);
+  const checkout = mainCheckoutProject(cwd);
+  if (!checkout) return own;
+  const main = enumerateFrom(checkout, maxDepth);
+  const known = new Set(own.stores.map(canonicalKey));
+  return {
+    stores: [...own.stores, ...main.stores.filter((store) => !known.has(canonicalKey(store)))],
+    incomplete: own.incomplete || main.incomplete,
+  };
+}
+
+/**
+ * The project of the main checkout that `cwd` belongs to, when `cwd` is inside a
+ * linked git worktree: the nearest store at or above the same path over there.
+ *
+ * A dispatched worker runs in a worktree under `~/.brainclaw/worktrees`, outside the
+ * tree of its project, and its records live in the project. Read from the files git
+ * writes in every linked worktree, because a lookup must not start a process. A
+ * submodule also has a `.git` file, but no `commondir`.
+ */
+function mainCheckoutProject(cwd: string): string | undefined {
+  const start = path.resolve(cwd);
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    if (fs.existsSync(dotGit)) {
+      try {
+        const gitDir = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, 'utf-8'))?.[1]?.trim();
+        if (!gitDir) return undefined;
+        const absolute = path.resolve(dir, gitDir);
+        const common = path.resolve(absolute, fs.readFileSync(path.join(absolute, 'commondir'), 'utf-8').trim());
+        if (path.basename(common) !== '.git') return undefined; // bare repository: no main checkout
+        const root = path.dirname(common);
+        let project = path.join(root, path.relative(dir, start));
+        while (project !== root && !fs.existsSync(path.join(project, MEMORY_DIR, 'config.yaml'))) project = path.dirname(project);
+        return project;
+      } catch {
+        return undefined; // `.git` is a directory (main checkout), or not a linked worktree
+      }
+    }
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+function enumerateFrom(cwd: string, maxDepth: number): CandidateEnumeration {
   const seen = new Set<string>();
   const ordered: string[] = [];
   let incomplete = false;
@@ -399,6 +443,14 @@ function sharedRecordOwner(
     else if (owner !== recordOwner) return undefined;
   }
   return owner;
+}
+
+/** What a miss tells the caller: how far the search went, and what to do about it. */
+export function describeSearch(result: Pick<LocateEntityResult, 'probed' | 'enumeration_incomplete'>): string {
+  return result.enumeration_incomplete
+    ? `${result.probed.length} reachable project(s), and the search hit its depth ceiling so deeper projects were NOT examined`
+    : `all ${result.probed.length} reachable project(s); one outside this tree is reachable only through a cross-project link, `
+      + 'so call from the project that owns the record or link it';
 }
 
 export function locateEntity(
