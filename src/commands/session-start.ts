@@ -16,7 +16,7 @@ import { releaseStaleClaimsFromOtherAgents } from '../core/claims.js';
 import { SessionSnapshotSchema, type SessionSnapshot } from '../core/schema.js';
 import { auditLocalAgentWorkspaceFiles } from '../core/agent-files.js';
 import { buildAgentInventory, loadAgentInventory, saveAgentInventory, diffInventory } from '../core/agent-inventory.js';
-import { checkMemoryPressure, enforceRuntimeNoteRetention, parkClosedAutoHandoffs, type MemoryPressureResult } from '../core/gc-semantic.js';
+import { checkMemoryPressure, enforceRuntimeNoteRetention, parkServedAutoHandoffs, type MemoryPressureResult } from '../core/gc-semantic.js';
 import { sweepAssignments } from '../core/assignment-sweeper.js';
 import { getInstalledBrainclawVersion } from '../core/brainclaw-version.js';
 import { reconcileSurfaceFreshness, staleSurfaceWarning } from '../core/surface-freshness.js';
@@ -387,24 +387,24 @@ export async function startSession(options: SessionStartOptions = {}): Promise<S
 
     // pln#602 — coordination hygiene pass. Converge orphan offered/accepted
     // assignments (workers that died without a self-report — fable-audit-2026-07
-    // witnesses) and park closed auto-generated handoffs so bclaw_work stops
-    // serving debris. Runs at session-start ONLY (not on the hot read path);
+    // witnesses) and park served auto-generated handoffs so loadState stops
+    // reading debris. Runs at session-start ONLY (not on the hot read path);
     // opt-out via config.hygiene.disabled honoured through the policy load.
     try {
       const policy = loadHygienePolicy(options.cwd);
       if (!policy.disabled) {
         sweepAssignments(options.cwd, { actor: 'session-start', policy });
-        parkClosedAutoHandoffs(
+        parkServedAutoHandoffs(
           options.cwd ?? process.cwd(),
           Math.floor(policy.handoff_closed_ttl_ms / (24 * 60 * 60 * 1000)),
         );
       }
     } catch { /* non-fatal — hygiene sweep must never block session start */ }
 
-    // pln#566 Inc0 — keep a recent journal-derived checkpoint available off the
-    // hot path so the (capability-gated, OFF by default) checkpointRead read
-    // path has something to serve once enabled. Gated by a growth threshold so
-    // it only builds occasionally; journal-derived (F6). Best-effort.
+    // pln#566 Inc0 — keep a recent journal-derived checkpoint for the
+    // checkpointRead read path. No-op while that capability is off (default):
+    // nothing else reads checkpoints. Built off the hot path, once per growth
+    // interval; journal-derived (F6). Best-effort.
     try {
       maybeCreateCheckpoint(options.cwd);
     } catch { /* non-fatal — checkpoint build must never block session start */ }

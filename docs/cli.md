@@ -2233,7 +2233,7 @@ brainclaw worktree merge feat/my-feature --dry-run
 
 ### `brainclaw memory-log`
 
-Show recent memory change history from the internal git repo.
+Show recent memory change history from the internal git repo. Journals, logs, backups, and derived data (events, usage, audit log, archives, Code Map) stay on disk but are not versioned.
 
 | Option | Description |
 |---|---|

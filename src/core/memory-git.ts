@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { memoryDir } from './io.js';
+import { memoryDir, writeFileAtomic } from './io.js';
 import { logger } from './logger.js';
 
 const GIT_DIR_NAME = '.git';
@@ -45,11 +45,42 @@ const ROLLBACK_ROOTS = [
 ] as const;
 
 /**
+ * Store files kept on disk but never versioned: append-only journals and logs,
+ * backups, and data rebuilt from something else. Every write used to re-commit
+ * the journals in full, which made them most of the internal repo's history.
+ *
+ * Nothing listed here may be a rollback-managed path (isRollbackManagedPath):
+ * rollbackMemory stages those by name, and `git add` refuses an ignored path.
+ */
+const UNVERSIONED_PATTERNS = [
+  '*.tmp',
+  '*.lock',
+  '*.jsonl', // events, usage, loop events, archive.jsonl / compacted.jsonl
+  '*.log', // audit log and its rotations, dispatched-worker output
+  '/events/', // v2 journal: segments, meta, checkpoints
+  '/.cursors/', // read offsets into events.jsonl
+  '/code/', // Code Map index
+  '/gc-backups/',
+  '/migration-backups/',
+  '/recovery-backups/',
+] as const;
+
+/** Lives in the git directory, so testing it costs a stat or two and it is never versioned. */
+const UNVERSIONED_MARKER = 'brainclaw-unversioned-v1';
+
+/**
  * Check if the memory directory has an internal git repo.
  */
 export function hasMemoryRepo(cwd?: string): boolean {
   const gitDir = path.join(memoryDir(cwd), GIT_DIR_NAME);
   return fs.existsSync(gitDir);
+}
+
+/** The real git directory: in a submodule or a separate-git-dir repo, .git is a file naming it. */
+function resolveGitDir(dir: string): string {
+  const dotGit = path.join(dir, GIT_DIR_NAME);
+  if (fs.statSync(dotGit).isDirectory()) return dotGit;
+  return path.resolve(dir, fs.readFileSync(dotGit, 'utf-8').replace(/^gitdir:/, '').trim());
 }
 
 /**
@@ -69,11 +100,7 @@ export function initMemoryRepo(cwd?: string): boolean {
     git(dir, ['config', 'user.name', 'brainclaw']);
     git(dir, ['config', 'user.email', 'brainclaw@local']);
 
-    // Ignore temp files and locks
-    const gitignore = path.join(dir, '.gitignore');
-    if (!fs.existsSync(gitignore)) {
-      fs.writeFileSync(gitignore, ['*.tmp', '*.lock', ''].join('\n'), 'utf-8');
-    }
+    stopVersioningDerivedData(dir);
 
     // Initial commit
     git(dir, ['add', '-A']);
@@ -83,6 +110,47 @@ export function initMemoryRepo(cwd?: string): boolean {
   } catch (err) {
     logger.debug('Failed to initialize memory git repo:', err);
     return false;
+  }
+}
+
+/**
+ * Ignore UNVERSIONED_PATTERNS and untrack the matching files a store already
+ * versions; they stay on disk. Runs once per repo: the marker is written last,
+ * so an interrupted or failed pass is retried by the next commit, and a user who
+ * edits .gitignore afterwards is not overruled.
+ *
+ * The ignore lines go in BEFORE the untracking: in the other order a concurrent
+ * `git add -A` could re-add the files in between.
+ *
+ * Never throws: on failure the store simply keeps versioning what it did before.
+ */
+function stopVersioningDerivedData(dir: string): void {
+  try {
+    const gitDir = resolveGitDir(dir);
+    const marker = path.join(gitDir, UNVERSIONED_MARKER);
+    if (fs.existsSync(marker)) return;
+    // Another git process holds the index (or left it locked): `git rm` would fail.
+    if (fs.existsSync(path.join(gitDir, 'index.lock'))) return;
+    const gitignore = path.join(dir, '.gitignore');
+    // Git skips a BOM at the start of the file only: behind the new lines it
+    // would become part of the user's first rule.
+    const current = fs.existsSync(gitignore) ? fs.readFileSync(gitignore, 'utf-8').replace(/^\uFEFF/, '') : '';
+    const present = new Set(current.split(/\r?\n/).map((line) => line.trim()));
+    const missing = UNVERSIONED_PATTERNS.filter((pattern) => !present.has(pattern));
+    if (missing.length > 0) {
+      // Prepended because the last match wins: a user's own `!pattern` line
+      // keeps the final say.
+      const header = '# brainclaw: journals, logs, backups and derived data stay on disk, unversioned';
+      writeFileAtomic(gitignore, `${[header, ...missing].join('\n')}\n${current}`);
+    }
+
+    // -f only lifts the "staged content differs" refusal; --cached never touches
+    // the working tree.
+    const pathspecs = UNVERSIONED_PATTERNS.map((pattern) => pattern.replace(/^\/|\/$/g, ''));
+    git(dir, ['rm', '-r', '-f', '--cached', '--quiet', '--ignore-unmatch', '--', ...pathspecs]);
+    fs.writeFileSync(marker, '', 'utf-8');
+  } catch (err) {
+    logger.debug('Failed to untrack derived store data:', err);
   }
 }
 
@@ -100,6 +168,7 @@ export function commitMemoryChange(message: string, cwd?: string): boolean {
   if (!hasMemoryRepo(cwd)) return false;
 
   const dir = memoryDir(cwd);
+  stopVersioningDerivedData(dir);
   try {
     // Stage all changes
     git(dir, ['add', '-A']);
@@ -196,6 +265,10 @@ function git(cwd: string, args: string[]): string {
     cwd,
     encoding: 'utf-8',
     timeout: 10_000,
+    // The default (1 MB) is about 10k paths. The first status after untracking
+    // lists every untracked file at once; an overflow there would throw on each
+    // later commit too, and end memory versioning for good.
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }

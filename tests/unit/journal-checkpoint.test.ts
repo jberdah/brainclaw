@@ -60,8 +60,22 @@ function appendCreate(dir: string, i: number): void {
   forceAppendJournalRecords([{ action: 'create', item_type: 'decision', item_id: `dec_${i}`, agent: 'system', payload: decision(i) }], dir);
 }
 
+/** Head seqs of the checkpoints on disk, ascending. Fails on a half-removed pair. */
+function checkpointSeqs(dir: string): number[] {
+  const ckptDir = path.join(journalDir(dir), 'checkpoints');
+  if (!fs.existsSync(ckptDir)) return [];
+  const seqs = (suffix: string) => fs.readdirSync(ckptDir).filter(f => f.endsWith(suffix)).map(f => parseInt(f, 10)).sort((a, b) => a - b);
+  assert.deepEqual(seqs('.snapshot.json'), seqs('.manifest.json'), 'every checkpoint is a snapshot + manifest pair');
+  return seqs('.manifest.json');
+}
+
+const READ_FLAG = 'BRAINCLAW_PRIMARY_CHECKPOINT_READ';
+const savedReadFlag = process.env[READ_FLAG];
 const cleanupDirs: string[] = [];
-afterEach(() => { while (cleanupDirs.length) fs.rmSync(cleanupDirs.pop() as string, { recursive: true, force: true }); });
+afterEach(() => {
+  if (savedReadFlag === undefined) delete process.env[READ_FLAG]; else process.env[READ_FLAG] = savedReadFlag;
+  while (cleanupDirs.length) fs.rmSync(cleanupDirs.pop() as string, { recursive: true, force: true });
+});
 
 describe('journal-derived checkpoints (pln#566 Inc0 s1)', () => {
   it('checkpoint + tail reproduces full-journal materialization, and replays the gap', () => {
@@ -141,9 +155,38 @@ describe('journal-derived checkpoints (pln#566 Inc0 s1)', () => {
     assert.equal(verifyCheckpoint(forged, snap, dir).valid, false, 'wrong store_id must fail');
   });
 
+  it('maybeCreateCheckpoint builds nothing while no reader can use a checkpoint (the default)', () => {
+    const dir = tmpStore();
+    cleanupDirs.push(dir);
+    for (let i = 1; i <= 6; i++) appendCreate(dir, i);
+    delete process.env[READ_FLAG];
+    assert.equal(maybeCreateCheckpoint(dir, 5).created, false);
+    assert.deepEqual(checkpointSeqs(dir), []);
+  });
+
+  it('keeps the two newest checkpoints it built, and never one that predates retention', () => {
+    const dir = tmpStore();
+    cleanupDirs.push(dir);
+    process.env[READ_FLAG] = '1';
+    // A checkpoint written by an older version: same manifest, without the marker.
+    appendCreate(dir, 1);
+    createCheckpoint(dir);
+    const legacyPath = path.join(journalDir(dir), 'checkpoints', `${'1'.padStart(12, '0')}.manifest.json`);
+    const { prunable: _prunable, ...legacy } = JSON.parse(fs.readFileSync(legacyPath, 'utf-8'));
+    fs.writeFileSync(legacyPath, JSON.stringify(legacy));
+
+    for (let i = 2; i <= 5; i++) {
+      appendCreate(dir, i);
+      assert.equal(maybeCreateCheckpoint(dir, 1).created, true);
+    }
+    assert.deepEqual(checkpointSeqs(dir), [1, 4, 5]);
+    assert.deepEqual(materializeStateFromCheckpoint(dir), materializeMemoryStateFromJournal(dir));
+  });
+
   it('maybeCreateCheckpoint only builds once the journal grows past the interval', () => {
     const dir = tmpStore();
     cleanupDirs.push(dir);
+    process.env[READ_FLAG] = '1';
     for (let i = 1; i <= 3; i++) appendCreate(dir, i);
 
     // below interval → no build

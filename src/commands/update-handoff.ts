@@ -1,4 +1,4 @@
-import { loadState, persistState } from '../core/state.js';
+import { mutateState } from '../core/state.js';
 import { memoryExists } from '../core/io.js';
 import { mergeHandoffReview } from '../core/handoff-review.js';
 import type { Handoff, HandoffReview, HandoffStatus, ReviewVerdict } from '../core/schema.js';
@@ -68,16 +68,19 @@ export function runUpdateHandoff(id: string, options: UpdateHandoffOptions = {})
     process.exit(1);
   }
 
-  const state = loadState();
-  const handoff = state.open_handoffs.find((item) => item.id === id);
-  if (!handoff) {
-    console.error(`Error: Handoff '${id}' not found.`);
+  // Loaded under the lock: a handoff parked meanwhile is reported as not found
+  // instead of being updated in memory only.
+  let handoff: Handoff;
+  try {
+    handoff = mutateState((state) => {
+      const found = state.open_handoffs.find((item) => item.id === id);
+      if (!found) throw new Error(`Handoff '${id}' not found.`);
+      return applyHandoffUpdates(found, options);
+    });
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
-
-  applyHandoffUpdates(handoff, options);
-
-  persistState(state);
 
   console.log(`✔ Handoff updated: [${handoff.id}] ${handoff.from} → ${handoff.to} (${handoff.status})`);
 }
