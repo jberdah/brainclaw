@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { compact, enforceRuntimeNoteRetention } from '../../src/core/gc-semantic.js';
 import { ensureMemoryDir } from '../../src/core/io.js';
+import { loadState, persistState } from '../../src/core/state.js';
 import { defaultConfig, saveConfig } from '../../src/core/config.js';
 
 function createStore(): string {
@@ -113,6 +114,20 @@ describe('gc-semantic — pln#436 extensions', () => {
     assert.equal(fs.existsSync(path.join(handoffsDir, 'hnd_2.json')), false);
     assert.equal(fs.existsSync(path.join(handoffsDir, 'hnd_3.json')), true, 'most recent dup kept');
     assert.equal(fs.existsSync(path.join(handoffsDir, 'hnd_human.json')), true, 'human handoff untouched');
+  });
+
+  it('compact leaves open handoffs in the live state', () => {
+    const state = loadState(dir);
+    for (const [id, days] of [['hnd_a', 10], ['hnd_b', 5]] as const) {
+      state.open_handoffs.push({
+        id, status: 'open', from: 'a', to: 'b', author: 'a', tags: [], created_at: olderThan(days),
+        text: `Session sess_${id} — auto-generated handoff\nCommits: abc123 fix(a): thing`, narrative: `story of ${id}`,
+      });
+    }
+    persistState(state, dir);
+
+    compact({ cwd: dir, minAgeDays: 14 });
+    assert.deepEqual(loadState(dir).open_handoffs.map((h) => h.id), ['hnd_a', 'hnd_b']);
   });
 
   it('dry-run reports eligibility without deleting files', () => {

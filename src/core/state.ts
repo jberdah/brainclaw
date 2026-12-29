@@ -30,17 +30,29 @@ export function emptyState(): State {
   };
 }
 
+/**
+ * The record files each State was read from. Many writers load the state, then
+ * take the lock, then persist: a record whose file was there at load time and is
+ * gone now was removed in between (parked, deleted), and writing it back would
+ * undo that. A record with no file here is new, or its file was lost: written.
+ * Not used with deleteMissing, whose callers load under the lock they persist in.
+ */
+const loadedFiles = new WeakMap<State, Set<string>>();
+
 function loadDirectoryItems<T>(
   dirPath: string,
   schema: ZodType<T, unknown>,
   documentType: VersionedDocumentType,
+  loaded: Set<string>,
 ): T[] {
   if (!fs.existsSync(dirPath)) return [];
   const files = fs.readdirSync(dirPath).filter(f => f.endsWith('.json'));
   const items: T[] = [];
   for (const file of files) {
+    const filepath = path.join(dirPath, file);
     try {
-      items.push(schema.parse(loadVersionedJsonFile<T>(documentType, path.join(dirPath, file)).document));
+      items.push(schema.parse(loadVersionedJsonFile<T>(documentType, filepath).document));
+      loaded.add(filepath);
     } catch (error) {
       // Record-level schema failure. We preserve the file on disk (see syncDirectory)
       // so nothing is silently lost, but surface the drift so operators can repair.
@@ -136,12 +148,14 @@ export function loadState(cwd?: string): State {
   }
 
   const state = emptyState();
+  const loaded = new Set<string>();
+  loadedFiles.set(state, loaded);
 
-  state.active_constraints = loadDirectoryItems(resolveEntityDir('constraints', effectiveCwd, 'read'), ConstraintSchema, 'constraint');
-  state.recent_decisions = loadDirectoryItems(resolveEntityDir('decisions', effectiveCwd, 'read'), DecisionSchema, 'decision');
-  state.known_traps = loadDirectoryItems(resolveEntityDir('traps', effectiveCwd, 'read'), TrapSchema, 'trap');
-  state.open_handoffs = loadDirectoryItems(resolveEntityDir('handoffs', effectiveCwd, 'read'), HandoffSchema, 'handoff');
-  state.plan_items = loadDirectoryItems(resolveEntityDir('plans', effectiveCwd, 'read'), PlanItemSchema, 'plan');
+  state.active_constraints = loadDirectoryItems(resolveEntityDir('constraints', effectiveCwd, 'read'), ConstraintSchema, 'constraint', loaded);
+  state.recent_decisions = loadDirectoryItems(resolveEntityDir('decisions', effectiveCwd, 'read'), DecisionSchema, 'decision', loaded);
+  state.known_traps = loadDirectoryItems(resolveEntityDir('traps', effectiveCwd, 'read'), TrapSchema, 'trap', loaded);
+  state.open_handoffs = loadDirectoryItems(resolveEntityDir('handoffs', effectiveCwd, 'read'), HandoffSchema, 'handoff', loaded);
+  state.plan_items = loadDirectoryItems(resolveEntityDir('plans', effectiveCwd, 'read'), PlanItemSchema, 'plan', loaded);
   
   // Sort them by creation date for consistency
   state.active_constraints.sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -229,6 +243,7 @@ function planSyncDirectory<T extends { id: string }>(
   documentType: VersionedDocumentType,
   schema: ZodType<T, unknown>,
   deleteMissing: boolean,
+  loaded?: Set<string>,
 ): SyncPlan<T> {
   const plan: SyncPlan<T> = { dirPath, writes: [], deletes: [] };
 
@@ -236,7 +251,8 @@ function planSyncDirectory<T extends { id: string }>(
   // pln#543 step 3). The comparison uses the writer's own serializer so a
   // "skip" can never diverge from what saveVersionedJsonFile would produce.
   // Safe against trp#126: a missing/byte-different file never matches, so an
-  // in-state entity whose projection is absent/corrupt is always rewritten.
+  // in-state entity whose projection is absent/corrupt is always rewritten —
+  // unless a possibly stale state was read from that file (see loadedFiles).
   const currentIds = new Set<string>();
   for (const item of items) {
     currentIds.add(item.id);
@@ -245,7 +261,8 @@ function planSyncDirectory<T extends { id: string }>(
     let existing: string | undefined;
     try {
       existing = fs.readFileSync(filepath, 'utf-8');
-    } catch {
+    } catch (error) {
+      if (!deleteMissing && loaded?.has(filepath) && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       existing = undefined; // missing/unreadable → write
     }
     // Semantic (canonical, sorted-key) compare, not byte compare: loadState
@@ -450,7 +467,7 @@ function planStateDirectories(state: State, cwd: string, deleteMissing: boolean)
   const dirty: DirtyEntities[] = [];
   for (const { name, itemType, items, docType, schema } of entities) {
     const writeDir = resolveEntityDir(name, cwd, 'write');
-    const plan = planSyncDirectory(writeDir, items, docType, schema, deleteMissing);
+    const plan = planSyncDirectory(writeDir, items, docType, schema, deleteMissing, loadedFiles.get(state));
     plans.push(plan);
     const deleted = plan.deletes.map(d => d.id);
     if (deleteMissing) {

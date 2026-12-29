@@ -34,6 +34,7 @@ import type { StalenessWarning } from '../../src/core/staleness.js';
 import { saveAssignment, loadAssignment } from '../../src/core/assignments.js';
 import { sweepAssignmentsFromList, sweepAssignmentsAtReadPath, selectReadPathSweepCandidates } from '../../src/core/assignment-sweeper.js';
 import { parkServedAutoHandoffs } from '../../src/core/gc-semantic.js';
+import { loadState, persistState } from '../../src/core/state.js';
 import { runHygieneReport } from '../../src/commands/doctor.js';
 import type { Assignment, Handoff } from '../../src/core/schema.js';
 
@@ -306,6 +307,17 @@ describe('parkServedAutoHandoffs', () => {
     assert.deepEqual([first.candidates, first.parked], [101, 100]);
     const second = parkServedAutoHandoffs(ws.dir, 30, false);
     assert.deepEqual([second.candidates, second.parked], [1, 1]);
+  });
+
+  it('a writer that loaded the state before the pass does not bring the parked handoffs back', () => {
+    const parked = writeAutoHandoff(ws, 'hnd_parked', 'accepted', daysAgo(45));
+    const state = loadState(ws.dir);
+    assert.equal(parkServedAutoHandoffs(ws.dir, 30, false).parked, 1);
+
+    state.open_handoffs.push({ ...state.open_handoffs[0], id: 'hnd_new', status: 'open' });
+    persistState(state, ws.dir);
+    assert.equal(fs.existsSync(parked), false);
+    assert.deepEqual(loadState(ws.dir).open_handoffs.map((h) => h.id), ['hnd_new']);
   });
 
   it('dryRun reports candidates without mutating', () => {
