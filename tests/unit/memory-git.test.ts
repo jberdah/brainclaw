@@ -316,6 +316,15 @@ describe('memory-git', () => {
       assert.equal(fs.readFileSync(inStore('.gitignore'), 'utf-8'), '*.tmp\n*.lock\n');
     });
 
+    it('keeps the first rule of a .gitignore that starts with a BOM', () => {
+      initLegacyRepo('\uFEFFsecret.txt\n');
+      fs.writeFileSync(inStore('secret.txt'), 'x');
+      assert.equal(git(['check-ignore', 'secret.txt']).trim(), 'secret.txt');
+      saveDecision('dec_bom');
+      assert.equal(tracked().has('secret.txt'), false);
+      assert.ok(tracked().has('memory/decisions/dec_bom.json'));
+    });
+
     it('a locked index postpones the change without blocking writes', () => {
       writeDerived('v1');
       initLegacyRepo();

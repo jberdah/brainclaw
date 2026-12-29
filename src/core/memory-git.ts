@@ -125,7 +125,9 @@ function stopVersioningDerivedData(dir: string): void {
   if (fs.existsSync(path.join(gitDir, 'index.lock'))) return;
   try {
     const gitignore = path.join(dir, '.gitignore');
-    const current = fs.existsSync(gitignore) ? fs.readFileSync(gitignore, 'utf-8') : '';
+    // Git skips a BOM at the start of the file only: behind the new lines it
+    // would become part of the user's first rule.
+    const current = fs.existsSync(gitignore) ? fs.readFileSync(gitignore, 'utf-8').replace(/^\uFEFF/, '') : '';
     const present = new Set(current.split(/\r?\n/).map((line) => line.trim()));
     const missing = UNVERSIONED_PATTERNS.filter((pattern) => !present.has(pattern));
     if (missing.length > 0) {
